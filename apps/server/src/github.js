@@ -1,5 +1,6 @@
 import { App, Octokit } from 'octokit';
 import { HttpError, requireThat } from './http.js';
+import { writeGovernance } from './governance.js';
 
 const accessError = () => new HttpError(503, '无法读取 GitHub 仓库。请检查 GitHub App 的仓库授权，然后重试。');
 export const usableSource = file => file.type === 'blob' && ['100644', '100755'].includes(file.mode)
@@ -9,6 +10,20 @@ export const usableSource = file => file.type === 'blob' && ['100644', '100755']
 export function createGitHub({ slug, ...config }) {
   const app = new App(config);
   return {
+    async syncGovernance(repo, branch, projectId, files) {
+      try {
+        const authentication = await app.octokit.auth({ type: 'installation', installationId: repo.installation,
+          repositoryIds: [repo.id], permissions: { contents: 'write' } });
+        const client = new Octokit({ auth: authentication.token });
+        const [owner, name] = repo.name.split('/');
+        const { data } = await client.rest.repos.get({ owner, repo: name });
+        requireThat(data.id === repo.id, 409, '仓库身份已变化。');
+        return await writeGovernance(client, repo, branch, projectId, files);
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(503, '治理仓同步失败。请授予 GitHub App 此仓库的 Contents 读写权限，并允许创建 roleunion/governance/ 分支，然后重试。');
+      }
+    },
     installUrl: slug ? 'https://github.com/apps/' + encodeURIComponent(slug) + '/installations/new' : undefined,
     authorizationUrl(state, redirectUri) {
       return app.oauth.getWebFlowAuthorizationUrl({ state, redirectUrl: redirectUri }).url;

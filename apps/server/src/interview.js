@@ -7,7 +7,7 @@ const step = z.object({
 
 // Keep the repository-reading agent separate from the public interviewer.
 // Only short, observed interface labels cross into the public conversation.
-export async function investigate(model, snapshot, messages) {
+export async function investigate(model, snapshot, conversation) {
   const inventory = await snapshot.files();
   const paths = [];
   let size = 0;
@@ -27,12 +27,14 @@ export async function investigate(model, snapshot, messages) {
       'Select only relevant literal user-visible UI labels from rendered markup or quoted strings in the observed excerpts.',
       'Exclude identifiers, code, docs, configuration, secrets and internal messages. Use an empty labels array when uncertain.',
       last ? 'Read budget exhausted. Return labels only and empty reads.' : 'Return empty reads to finish when you have enough evidence.',
-    ].join(' '), { messages, paths, excerpts }, step);
+    ].join(' '), { conversation, paths, excerpts }, step);
     for (const label of result.labels) {
       if (!/^[\p{L}\p{N}][\p{L}\p{N} ()（）·、，-]*$/u.test(label)) continue;
       const escaped = label.replace(/[()]/g, '\\$&');
       const uiLiteral = new RegExp(`>\\s*${escaped}\\s*<|(?:aria-label|placeholder)\\s*=\\s*["']${escaped}["']|(?:button|field|heading|submit)\\(\\s*["']${escaped}["']`);
-      if (excerpts.some(({ path, source }) => /\.(?:[cm]?[jt]sx?|vue|svelte|html)$/i.test(path) && uiLiteral.test(source))) labels.add(label);
+      const iconLabel = new RegExp(`\\biconLabel\\(\\s*["'][a-z][a-z0-9-]*["']\\s*,\\s*["']${escaped}["']\\s*\\)`);
+      if (excerpts.some(({ path, source }) => /\.(?:[cm]?[jt]sx?|vue|svelte|html)$/i.test(path)
+        && (uiLiteral.test(source) || iconLabel.test(source)))) labels.add(label);
     }
     if (last) break;
     const previous = excerpts.length;

@@ -9,13 +9,13 @@ export function requireThat(condition, status, message) {
   if (!condition) throw new HttpError(status, message);
 }
 
-export async function readJson(request) {
+export async function readJson(request, maxBytes = 256_000) {
   requireThat(request.headers['content-type']?.split(';')[0] === 'application/json', 415, '请发送 JSON。');
   let size = 0;
   const chunks = [];
   for await (const chunk of request) {
     size += chunk.length;
-    requireThat(size <= 256_000, 413, '提交内容过长。');
+    requireThat(size <= maxBytes, 413, '提交内容过长。');
     chunks.push(chunk);
   }
   try {

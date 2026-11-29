@@ -1,8 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { collectCode, draftSections } from './analysis.js';
+import { collectCode, draftSections, complaint } from './analysis.js';
+import { requirementView, implementationStatuses, removeUnreviewedDrafts } from './requirements.js';
 import { HttpError, requireThat } from './http.js';
 import { deployInput } from './deployKeys.js';
+import { governanceFiles } from './governance.js';
+
+import { messageInput } from './screenshots.js';
 
 const workspace = 'discovery';
 const id = z.uuid();
@@ -59,6 +63,8 @@ function draftContext(project, candidateIds) {
     problem: need.problem,
     context: need.context,
     outcome: need.outcome,
+    assessment: need.assessment,
+    priorityScore: requirementView(project, need).priorityScore,
     planning: decisionFor(project, need),
     part,
   })));
@@ -73,17 +79,31 @@ function publicConversation(conversation, project) {
   return {
     id: conversation.id, messages: conversation.messages,
     proposed: conversation.proposed, proposalId: conversation.proposalId,
-    submitted: Boolean(conversation.needIds),
-    outcomes: conversation.needIds?.map(id => {
+    submitted: Boolean(conversation.items),
+    outcomes: conversation.items?.map(({ kind, id }) => {
+      if (kind === 'bug') return { problem: find(project.bugs, id).problem, status: 'reported' };
       const need = find(project.needs, id);
-      return { problem: need.problem, status: decisionFor(project, need)?.verdict || 'queued' };
+      return { problem: need.problem, status: requirementView(project, need).implementationStatus };
     }),
   };
 }
 
 export function createProjects({ github, deployKeys, analysis, storage }) {
   const all = () => storage.listProjects(workspace);
-  const save = project => storage.saveProject(workspace, project);
+  const syncing = new Set();
+  const save = project => {
+    if (!project.governance && project.repo?.installation) project.governance = { repo: project.repo, status: 'queued' };
+    if (project.governance) {
+      const fingerprint = digest(governanceFiles(project));
+      if (fingerprint !== project.governance.fingerprint) {
+        project.governance.fingerprint = fingerprint;
+        project.governance.status = 'queued';
+        project.governance.requestId = randomUUID();
+      }
+    }
+    storage.saveProject(workspace, project);
+    if (project.governance?.status === 'queued') queueMicrotask(() => syncGovernance(project.id));
+  };
   function read(id) {
     const project = storage.getProject(workspace, id);
     requireThat(project, 404, '找不到项目。');
@@ -93,6 +113,35 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
     if (project.owner === user.id) return 'owner';
     const member = project.members?.find(item => item.id === user.id);
     return member?.pending ? 'invited' : member?.role;
+  }
+
+  async function syncGovernance(projectId) {
+    if (syncing.has(projectId)) return;
+    syncing.add(projectId);
+    try {
+      while (true) {
+        const project = read(projectId);
+        const files = governanceFiles(project);
+        let sha;
+        let error;
+        try {
+          sha = await github.syncGovernance(project.governance.repo, project.branch, project.id, files);
+        } catch (failure) {
+          error = failure instanceof HttpError ? failure.message : '治理仓同步失败，请重试。';
+        }
+        const latest = read(projectId);
+        const changed = latest.governance.requestId !== project.governance.requestId;
+        latest.governance = { ...latest.governance, status: changed ? 'queued' : error ? 'failed' : 'synced',
+          sha, error, at: now() };
+        latest.revision += 1;
+        storage.saveProject(workspace, latest);
+        if (!changed) return;
+      }
+    } catch (error) {
+      console.error('Governance sync failed:', error.name, error.code || '');
+    } finally {
+      syncing.delete(projectId);
+    }
   }
   function accessible(user, projectId, roles) {
     const project = read(projectId);
@@ -106,13 +155,22 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
     requireThat(project.invite === invite, 404, '提交链接无效。');
     return project;
   }
+  function ownedConversation(project, userId, conversationId) {
+    const conversation = find(project.conversations, conversationId);
+    requireThat(conversation.userId === userId, 404, '找不到这段对话。');
+    return conversation;
+  }
   function view(project, user) {
     const role = roleOf(project, user);
     const { id, name, repo, branch, sha, members = [], operations, grouping, groupingHistory, ...rest } = project;
     if (role === 'invited') return { id, name, role, offeredRole: members.find(m => m.id === user.id).role };
-    const summary = { id, name, repo, branch, sha, role, pendingKey: project.pendingKey };
+    const summary = { id, name, repo, branch, sha, role, pendingKey: project.pendingKey, governance: project.governance };
     if (role === 'connector') return summary;
-    return { ...summary, ...rest, members: role === 'owner' ? members : undefined,
+    return { ...summary, ...rest,
+      needs: project.needs.map(need => requirementView(project, need)),
+      conversations: project.conversations.filter(c => c.items || project.needs.some(n => n.conversationId === c.id))
+        .map(({ id, messages }) => ({ id, messages })),
+      members: role === 'owner' ? members : undefined,
       candidates: activeCandidates(project), canUndoGroup: Boolean(groupingHistory.length) };
   }
 
@@ -275,6 +333,8 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
 
   return {
     resume() {
+      all().filter(project => project.repo?.installation && !project.governance).forEach(save);
+      all().filter(project => project.governance?.status === 'queued').forEach(project => syncGovernance(project.id));
       all().filter(project => project.needs.some(need => need.work?.status === 'queued'))
         .forEach(project => runQueue(project.id));
     },
@@ -304,68 +364,108 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
       if (!latest) save(project);
       return { id: project.id };
     },
-    publicInfo(projectId, invite) {
-      return { name: invited(projectId, invite).name };
-    },
-    conversation(projectId, invite, conversationId) {
+    publicInfo(user, projectId, invite) {
       const project = invited(projectId, invite);
-      return publicConversation(find(project.conversations, conversationId), project);
+      return { name: project.name, userId: user.id, login: user.login,
+        latest: project.conversations.findLast(c => c.userId === user.id)?.id ?? null };
     },
-    start(projectId, invite, key) {
-      return mutate(() => invited(projectId, invite), key, 'start', project => {
-        const conversation = { id: key, createdAt: now(), messages: [], proposed: [] };
+    conversation(userId, projectId, invite, conversationId) {
+      const project = invited(projectId, invite);
+      return publicConversation(ownedConversation(project, userId, conversationId), project);
+    },
+    start(userId, projectId, invite, key) {
+      return mutate(() => invited(projectId, invite), `submitter/${userId}/${key}`, 'start', project => {
+        const conversation = { id: randomUUID(), userId, memory: '', imageCount: 0, createdAt: now(), messages: [], proposed: [] };
         project.conversations.push(conversation);
         return { id: conversation.id };
       });
     },
-    message(projectId, invite, conversationId, body, key) {
-      const message = z.string().trim().min(1).max(4_000).parse(body.message);
-      return mutate(() => invited(projectId, invite), key, 'message/' + conversationId, async project => {
-        const conversation = find(project.conversations, conversationId);
-        requireThat(!conversation.needIds, 409, '此对话已提交。');
-        requireThat(conversation.messages.length < 60, 422, '对话已达到 30 轮，请新开对话。');
+    message(userId, projectId, invite, conversationId, body, key) {
+      const { message, images } = messageInput.parse(body);
+      return mutate(() => invited(projectId, invite), `submitter/${userId}/${key}`, 'message/' + conversationId, async project => {
+        const conversation = ownedConversation(project, userId, conversationId);
+        requireThat(!conversation.items, 409, '此对话已提交。');
+        requireThat(conversation.imageCount + images.length <= 5, 422, '每段对话最多上传 5 张图片。');
         const userMessage = { role: 'user', text: message };
-        const history = [...conversation.messages, userMessage];
+        if (images.length) {
+          const { observations } = await callModel(() => analysis.inspectImages(images, message));
+          Object.assign(userMessage, { observations, imageCount: images.length });
+        }
+        const history = [...conversation.messages.slice(-4), userMessage];
         const snapshot = project.repo ? await openSnapshot(project, project.sha) : null;
         let result;
         try {
-          result = await callModel(() => analysis.clarify(history, snapshot));
+          result = await callModel(() => analysis.clarify(history, snapshot, conversation.memory));
         } finally {
           await snapshot?.close?.();
         }
-        const original = history.filter(item => item.role === 'user');
-        requireThat(result.needs.every(need => need.quotes.every(quote => original.some(item => item.text.includes(quote)))),
+        const original = [...conversation.messages, userMessage].filter(item => item.role === 'user');
+        requireThat(result.needs.every(need => [...need.quotes, need.assessment.impact.quote, need.assessment.frequency.quote]
+          .every(quote => original.some(item => item.text.includes(quote)))),
           502, '模型返回的引用无法在原话中找到，请重试。');
         conversation.messages.push(userMessage, { role: 'assistant', text: result.reply });
+        conversation.memory = result.memory;
+        conversation.imageCount += images.length;
         conversation.proposed = result.needs;
         conversation.proposalId = randomUUID();
         return { id: conversation.id };
       });
     },
-    async submit(projectId, invite, conversationId, body, key) {
+    async submit(userId, projectId, invite, conversationId, body, key) {
       const load = () => invited(projectId, invite);
-      await mutate(load, key, 'submit/' + conversationId, project => {
-        const conversation = find(project.conversations, conversationId);
-        if (conversation.needIds) return { ids: conversation.needIds };
+      await mutate(load, `submitter/${userId}/${key}`, 'submit/' + conversationId, project => {
+        const conversation = ownedConversation(project, userId, conversationId);
+        if (conversation.items) return {};
         requireThat(conversation.proposed.length && body.proposalId === conversation.proposalId, 409, '请先确认最新的需求摘要。');
-        const needs = conversation.proposed.map(need => ({ ...need, id: randomUUID(), conversationId,
-          submittedAt: now(), decisions: [] }));
-        needs.forEach(queue);
-        project.needs.push(...needs);
-        conversation.needIds = needs.map(need => need.id);
-        return { ids: conversation.needIds };
+        conversation.items = conversation.proposed.map(proposal => {
+          const item = { ...complaint.parse(proposal), id: randomUUID(), conversationId, submittedAt: now() };
+          if (item.kind === 'bug') {
+            (project.bugs ??= []).push(item);
+          } else {
+            item.decisions = [];
+            queue(item);
+            project.needs.push(item);
+          }
+          return { id: item.id, kind: item.kind };
+        });
+        return {};
       });
       runQueue(projectId);
       return { id: conversationId };
     },
     async action(user, projectId, command, body, key) {
       const roles = { 'invite-member': ['owner'], 'remove-member': ['owner'],
+        'enable-governance': ['owner', 'connector'],
         'accept-invite': ['invited', 'editor', 'connector'], 'connect-repository': ['owner', 'connector'],
         'prepare-deploy-key': ['owner', 'connector'], 'verify-deploy-key': ['owner', 'connector'],
         'connect-deploy-key': ['owner', 'connector'] };
       const load = () => accessible(user, projectId, Object.hasOwn(roles, command) ? roles[command] : ['owner', 'editor']);
       const result = await mutate(load, user.id + '/' + key, command, async project => {
         switch (command) {
+          case 'enable-governance': {
+            requireThat(project.repo, 422, '请先连接代码仓库。');
+            const input = repoInput.parse({ ...body, branch: project.branch });
+            const repos = await github.repositories(user);
+            const repo = repos.find(r => r.id === input.repoId && r.installation === input.installation && r.name === project.repo.name);
+            requireThat(repo, 403, '请选择关联代码仓库的 GitHub App 授权。');
+            project.governance = { repo, status: 'queued' };
+            return {};
+          }
+          case 'sync-governance':
+            requireThat(project.governance, 422, '请先由仓库管理员启用治理仓。');
+            project.governance.status = 'queued';
+            project.governance.requestId = randomUUID();
+            return {};
+          case 'set-implementation': {
+            const input = z.object({ needId: id, revision: z.int().nonnegative(), status: z.enum(implementationStatuses),
+              reason: short, release: z.string().trim().max(1000) }).parse(body);
+            requireThat(input.revision === project.revision, 409, '项目已更新，请刷新后重试。');
+            requireThat(input.status !== '已上线' || /^https:\/\/\S+$/.test(input.release), 422, '已上线需求必须填写 HTTPS 发布或部署验证链接。');
+            const need = find(project.needs, input.needId);
+            need.implementation = { status: input.status, reason: input.reason, release: input.release, by: user.id, at: now() };
+            (need.implementationHistory ??= []).push(need.implementation);
+            return {};
+          }
           case 'invite-member': {
             const input = z.object({ login: short.regex(/^[a-zA-Z0-9_-]{1,100}$/), role: z.enum(['editor', 'connector']) }).parse(body);
             const account = await github.account(user, input.login);
@@ -463,12 +563,14 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
             const target = input.target || randomUUID();
             project.groupingHistory.push({ partId: input.partId, from: input.from, to: target });
             project.grouping[input.partId] = target;
+            removeUnreviewedDrafts(project, [input.from, target]);
             return { id: target };
           }
           case 'undo-group': {
             const change = project.groupingHistory.pop();
             requireThat(change, 409, '没有可撤销的合并或拆分。');
             project.grouping[change.partId] = change.from;
+            removeUnreviewedDrafts(project, [change.from, change.to]);
             return {};
           }
           case 'draft': {
