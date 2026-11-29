@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,37 +8,67 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { FileStorage } from '../packages/storage/src/fileStorage.js';
 import { createRoleUnionServer } from '../apps/server/src/server.js';
+import { createLoginProviders } from '../apps/server/src/loginProviders.js';
 import { createModel } from '../apps/server/src/llmAccess.js';
 import { HttpError } from '../apps/server/src/http.js';
+import { investigate } from '../apps/server/src/interview.js';
 
 const origin = 'http://localhost:8787';
 const studio = '/apps/studio';
 const repo = { id: 501, name: 'example/store', branch: 'main', installation: 77 };
 const repoPolicy = 'We support finance reconciliation. Customer-facing quote export is out of scope.';
 const code = 'export function exportOrders() {\n  return ["order_id", "gross_total"];\n}\nconst action = button("Export orders", exportOrders);';
+
+test('interview grounding accepts the visible Lucide action label', async () => {
+  const path = 'src/pm.js';
+  const snapshot = {
+    files: () => ({ paths: [path] }),
+    read: () => "button(iconLabel('copy', '复制需求链接'), copyInvite);",
+  };
+  const model = (_task, _instructions, { excerpts }) => excerpts.length
+    ? { reads: [], labels: ['copy', '复制需求链接', 'copyInvite'] }
+    : { reads: [{ path, line: 1 }], labels: [] };
+  assert.deepEqual(await investigate(model, snapshot, {}), ['复制需求链接']);
+});
 const changedFiles = ['src/orders.js', 'docs/roadmap.md'];
 const draftSections = {
   title: 'Refund reconciliation', problem: 'Finance needs net totals.', userScenarios: 'Monthly reconciliation',
   currentBehavior: 'Order export contains gross totals.', desiredBehavior: 'Include refund lines.',
   scope: 'Finance export', acceptance: 'A refunded order includes the refund amount.', openQuestions: '',
 };
+const assessment = quote => ({
+  impact: { level: 'team', description: 'Finance team', quote },
+  frequency: { level: 'monthly', description: 'Every month', quote },
+});
 
 function fakeModel(state) {
   return createModel({ name: 'integration-model', apiKey: 'integration-only', fetchImpl: async (_url, request) => {
     const { messages } = JSON.parse(request.body);
-    const { task, data } = JSON.parse(messages[1].content);
+    const { task, data } = JSON.parse(Array.isArray(messages[1].content) ? messages[1].content[0].text : messages[1].content);
     state.calls.push(task);
     let output;
-    if (task === 'clarify') {
+    if (task === 'inspect-images') {
+      assert(messages[1].content.slice(1).every(part => part.image_url.url.startsWith('data:image/png;base64,')));
+      output = { observations: 'Export orders button shows an error.' };
+    } else if (task === 'clarify') {
       const contract = JSON.parse(messages[0].content.split('\n').at(-1));
-      assert.deepEqual(contract.required, ['reply', 'needs']);
+      assert.deepEqual(contract.required, ['memory', 'reply', 'needs']);
       assert.equal(contract.properties.needs.items.properties.quotes.type, 'array');
-      assert.deepEqual(Object.keys(data).sort(), ['interfaceLabels', 'messages']);
+      assert.deepEqual(Object.keys(data).sort(), ['interfaceLabels', 'memory', 'messages']);
       if (state.calls.includes('investigate-interface')) assert.deepEqual(data.interfaceLabels, ['Export orders']);
       const user = data.messages.at(-1).text;
       output = user === 'Export is confusing'
         ? { reply: 'Who uses this export, and for which task?', needs: [] }
-        : { reply: 'Please confirm.', needs: [{ problem: user, context: 'Monthly reporting', outcome: 'Finish reporting', quotes: [user] }] };
+        : { reply: 'Please confirm.', needs: [{ kind: 'request', problem: user, context: 'Monthly reporting', outcome: 'Finish reporting', quotes: [user], assessment: assessment(user) }] };
+      output.memory = data.memory || user;
+      assert(data.messages.length <= 5);
+      if (user === 'Export crashes and I need refund lines') {
+        assert.equal(data.memory, 'Remember the export page');
+        assert(data.messages.at(-1).observations.includes('Export orders'));
+        output.needs = ['Export crashes', 'I need refund lines'].map((problem, i) => ({
+          problem, kind: i ? 'request' : 'bug', context: 'Export orders', outcome: 'Finish export', quotes: [problem], assessment: assessment(problem),
+        }));
+      }
     } else if (task === 'investigate-interface') {
       if (data.excerpts.length) assert.deepEqual(data.excerpts.map(item => item.path), ['src/orders.js']);
       output = data.excerpts.length ? { reads: [], labels: ['Export orders', 'gross_total', 'Unobserved'] }
@@ -89,6 +119,11 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
   const directory = await mkdtemp(join(tmpdir(), 'roleunion-test-'));
   const state = { sha: 'a'.repeat(40), calls: [], blocked: false, policy: repoPolicy };
   const git = {
+    syncGovernance: async (_repo, _branch, _projectId, files) => {
+      if (state.governanceBlocked) throw new HttpError(503, 'Governance write access missing.');
+      state.governanceFiles = files;
+      return 'c'.repeat(40);
+    },
     authorizationUrl: token => 'https://github.com/login/oauth/authorize?state=' + token,
     signIn: async login => ({ id: login, login }),
     account: async (_user, login) => ({ id: login, login }),
@@ -125,14 +160,27 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
   function request(path, options) {
     return fetch(address + studio + path, { redirect: 'manual', ...options });
   }
-  async function login(code) {
-    const response = await request('/api/auth/login');
+  async function login(code, loginPath = '/api/auth/login', returnPath = '/') {
+    const response = await request(loginPath);
     const state = new URL(response.headers.get('location')).searchParams.get('state');
     const oauthCookie = response.headers.get('set-cookie').split(';')[0];
     const result = await request('/api/auth/callback?state=' + state + '&code=' + code, { headers: { cookie: oauthCookie } });
     assert.equal(result.status, 303);
-    assert.equal(result.headers.get('location'), studio + '/');
+    assert.equal(result.headers.get('location'), studio + returnPath);
     return result.headers.getSetCookie()[0].split(';')[0];
+  }
+
+  function passwordRequest(email, password, action = 'login') {
+    return request('/api/email/' + action, { method: 'POST',
+      headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ email, password, confirmPassword: password }) });
+  }
+
+  async function emailLogin(email) {
+    const lookup = await request('/api/email/lookup', { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ email }) });
+    const { registered } = await lookup.json();
+    const response = await passwordRequest(email, 'valid-test-password', registered ? 'login' : 'register');
+    assert.equal(response.status, 200);
+    return response.headers.getSetCookie()[0].split(';')[0];
   }
 
   async function api(path, { cookie, body, key = randomUUID(), expected = 200 } = {}) {
@@ -168,26 +216,61 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(initial.sha, null);
     await api(path, { cookie: other, expected: 404 });
     const invite = '/submit/' + id + '/' + initial.invite;
-    assert.deepEqual(await api(invite), { name: 'Store' });
+    await api(invite, { expected: 401 });
+    const entry = await request(invite);
+    assert.equal(entry.status, 302);
+    const loginPage = '/login?next=' + encodeURIComponent(invite);
+    assert.equal(entry.headers.get('location'), studio + loginPage);
+    const loginHtml = await (await request(loginPage)).text();
+    assert.match(loginHtml, /type="email"/);
+    assert.doesNotMatch(loginHtml, /type="password"/);
+    const disabledButtons = loginHtml.match(/<button\b[^>]*\bdisabled\b[^>]*>[\s\S]*?<\/button>/g) || [];
+    assert(disabledButtons.some(button => button.includes('飞书')));
+    assert(disabledButtons.some(button => button.includes('企业微信')));
+    assert.doesNotMatch(loginHtml, /href="[^"]*\/api\/feedback\/(feishu|wecom)\/start/);
+    assert((await request('/api/feedback/feishu/start?next=' + encodeURIComponent(invite))).status >= 400);
+    assert(loginHtml.includes('data-return-path="' + studio + invite + '"'));
+    assert.equal((await request('/login?next=//example.org')).status, 400);
+    await api(invite, { cookie, expected: 401 });
+    for (const invalid of ['1234567', 'x'.repeat(129)]) {
+      const invalidPassword = await passwordRequest('participant@example.org', invalid);
+      assert.equal(invalidPassword.status, 422);
+      assert.equal(invalidPassword.headers.get('set-cookie'), null);
+    }
+    const participant = await emailLogin(' Participant@Example.org ');
+    const invalidLogin = await passwordRequest('participant@example.org', 'different-password');
+    assert.equal(invalidLogin.status, 401);
+    assert.equal(invalidLogin.headers.get('set-cookie'), null);
+    const newPasswords = ['first-test-password', 'second-test-password'];
+    const competing = await Promise.all(newPasswords.map(password => passwordRequest('race@example.org', password, 'register')));
+    assert.deepEqual(competing.map(r => r.status).sort(), [200, 409]);
+    for (const [index, response] of competing.entries()) {
+      const again = await passwordRequest('RACE@example.org', newPasswords[index]);
+      assert.equal(again.status, response.status === 200 ? 200 : 401);
+    }
+    await api('/projects', { cookie: participant, expected: 401 });
+    assert.equal((await request(invite, { headers: { cookie: participant } })).status, 200);
+    const feedback = (path, options) => api(path, { cookie: participant, ...options });
+    assert.deepEqual(await feedback(invite), { name: 'Store', userId: 'password:participant@example.org', login: 'participant@example.org', latest: null });
 
     async function submit(text, followup = false) {
-      const { id } = await api(invite + '/conversations', { body: {}, expected: 201 });
+      const { id } = await feedback(invite + '/conversations', { body: { userId: 'password:participant@example.org' }, expected: 201 });
       const thread = invite + '/conversations/' + id;
       if (followup) {
-        await api(thread + '/message', { body: { message: 'Export is confusing' } });
-        assert.equal((await api(thread)).proposed.length, 0);
-        await api(thread + '/confirm', { body: {}, expected: 409 });
+        await feedback(thread + '/message', { body: { message: 'Export is confusing' } });
+        assert.equal((await feedback(thread)).proposed.length, 0);
+        await feedback(thread + '/confirm', { body: {}, expected: 409 });
       }
       const key = randomUUID();
-      await api(thread + '/message', { body: { message: text }, key });
-      await api(thread + '/message', { body: { message: text }, key });
-      const conversation = await api(thread);
+      await feedback(thread + '/message', { body: { message: text }, key });
+      await feedback(thread + '/message', { body: { message: text }, key });
+      const conversation = await feedback(thread);
       assert.equal(conversation.messages.length, followup ? 4 : 2);
-      await api(thread + '/confirm', { body: { proposalId: randomUUID() }, expected: 409 });
+      await feedback(thread + '/confirm', { body: { proposalId: randomUUID() }, expected: 409 });
       const confirmation = { proposalId: conversation.proposalId };
-      await api(thread + '/confirm', { body: confirmation });
-      await api(thread + '/confirm', { body: confirmation });
-      assert.equal((await api(thread)).outcomes[0].problem, text);
+      await feedback(thread + '/confirm', { body: confirmation });
+      await feedback(thread + '/confirm', { body: confirmation });
+      assert.equal((await feedback(thread)).outcomes[0].problem, text);
       return id;
     }
 
@@ -262,14 +345,19 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(unclear.decisions[0].verdict, 'review');
     await act('decide-fit', { needId: unclear.id, decisionId: unclear.decisions[0].id, verdict: 'rejected', reason: 'Requires discovery.' });
     const first = project.needs.find(need => need.conversationId === a);
+    assert.equal(first.priorityScore, 16);
+    assert.equal(first.implementationStatus, '待评审');
+    assert.equal(project.needs.find(need => need.conversationId === rejected).implementationStatus, '已拒绝');
     assert.deepEqual(first.analysis.parts.map(part => part.kind), ['change', 'satisfied', 'verify']);
     assert.match(first.analysis.parts[0].references[0].excerpt, /gross_total/);
 
     const [left, right] = project.candidates;
     const part = right.parts[0].part;
     assert.equal(part.suggestedMerge, left.id);
+    const discarded = await act('draft', { candidates: [right.id] });
     await act('regroup', { from: right.id, target: left.id, partId: part.id });
     assert.equal((await get()).candidates[0].parts.length, 2);
+    assert(!(await get()).drafts.some(d => d.id === discarded.id));
     await act('undo-group', {});
     assert.equal((await get()).candidates.length, 2);
     await act('regroup', { from: right.id, target: left.id, partId: part.id });
@@ -283,6 +371,25 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await act('decide-draft', { draftId: draft.id, versionId: edited.versionId, verdict: 'returned', reason: 'Clarify scope.' });
     const regenerated = await act('draft', { draftId: draft.id, candidates: [left.id] });
     await act('decide-draft', { draftId: draft.id, versionId: regenerated.versionId, verdict: 'accepted', reason: 'Ready.' });
+    assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '待开发');
+    const statusUpdate = { needId: first.id, revision: (await get()).revision, status: '已上线', reason: 'Verified production', release: '' };
+    await act('set-implementation', statusUpdate, 422);
+    await memberAction(tech, 'set-implementation', statusUpdate, 404);
+    await act('set-implementation', { ...statusUpdate, revision: 0, release: 'https://example.com/releases/1' }, 409);
+    await act('set-implementation', { ...statusUpdate, release: 'https://example.com/releases/1' });
+    assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '已上线');
+    await when(p => p.governance.status === 'synced');
+    await act('invite-member', { login: 'tech', role: 'connector' });
+    await memberAction(tech, 'accept-invite', {});
+    state.governanceBlocked = true;
+    await memberAction(tech, 'enable-governance', connect);
+    await when(p => p.governance.status === 'failed');
+    state.governanceBlocked = false;
+    await act('sync-governance', {});
+    await when(p => p.governance.status === 'synced');
+    const governanceIndex = JSON.parse(state.governanceFiles.find(f => f.path === 'index.json').content);
+    assert.equal(governanceIndex.requirements.find(n => n.id === first.id).status, '已上线');
+    assert(state.governanceFiles.some(f => f.path === 'changes/' + draft.id + '.json'));
     const outdated = await act('draft', { candidates: [left.id] });
     state.sha = 'b'.repeat(40);
     await act('refresh', {});
@@ -309,8 +416,168 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.notEqual((await get()).planId, initial.planId);
     await when(p => p.needs.every(n => n.work.status === 'done'));
     assert(state.calls.includes('verify-rejection'));
+
+    assert.equal((await passwordRequest('participant@example.org', 'different-password')).status, 401);
+    let author = await emailLogin('participant@example.org');
+    const visitor = await emailLogin('visitor@example.org');
+    const createKey = randomUUID();
+    const conversations = invite + '/conversations';
+    await api(conversations, { cookie: visitor, body: { userId: 'password:participant@example.org' }, expected: 409 });
+    const startConversation = cookie => api(conversations, { cookie, body: {
+      userId: cookie === author ? 'password:participant@example.org' : 'password:visitor@example.org',
+    }, key: createKey, expected: 201 });
+    const thread = conversations + '/' + (await startConversation(author)).id;
+    assert.notEqual((await startConversation(visitor)).id, thread.split('/').at(-1));
+    await api(thread, { cookie: visitor, expected: 404 });
+    await api(thread + '/message', { cookie: visitor, body: { message: 'Hello' }, expected: 404 });
+    await api(thread + '/confirm', { cookie: visitor, body: {}, expected: 404 });
+    const send = (message, images = [], expected = 200) =>
+      api(thread + '/message', { cookie: author, body: { message, images }, expected });
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6WsAAAAASUVORK5CYII=';
+    await send('Wrong format', ['data:image/png;base64,dGVzdA=='], 422);
+    await send('Too many', Array(6).fill(png), 422);
+    await send('Remember the export page');
+    for (let i = 0; i < 15; i++) await send('Follow-up ' + i);
+    await new Promise(resolve => server.close(resolve));
+    await start();
+    author = await emailLogin('participant@example.org');
+    cookie = await login('owner');
+    assert.equal((await api(invite, { cookie: author })).latest, thread.split('/').at(-1));
+    for (let i = 15; i < 32; i++) await send('Follow-up ' + i);
+    await send('Export crashes and I need refund lines', Array(5).fill(png));
+    await send('One more', [png], 422);
+    const mixed = await api(thread, { cookie: author });
+    assert.deepEqual(mixed.proposed.map(item => item.kind), ['bug', 'request']);
+    await api(thread + '/confirm', { cookie: author, body: { proposalId: mixed.proposalId } });
+    const saved = await when(p => p.needs.some(n => n.problem === 'I need refund lines' && n.work.status === 'done'));
+    assert.equal(saved.bugs[0].problem, 'Export crashes');
+    assert(!saved.needs.some(n => n.kind === 'bug'));
+    assert.equal((await api(thread, { cookie: author })).outcomes[0].status, 'reported');
   } finally {
     if (server?.listening) await new Promise(resolve => server.close(resolve));
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('Feishu and WeCom sign in to the original feedback project with isolated identities', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'roleunion-feedback-login-'));
+  const storage = new FileStorage(directory);
+  const id = randomUUID();
+  const inviteId = randomUUID();
+  const project = '/submit/' + id + '/' + inviteId;
+  storage.saveProject('discovery', { id, workspace_id: 'discovery', name: 'Store', invite: inviteId,
+    conversations: [], needs: [], operations: {}, revision: 0 });
+
+  const config = { feishu: { appId: 'cli-test', appSecret: 'feishu-secret' },
+    wecom: { corpId: 'ww-test', agentId: '1000002', secret: 'wecom-secret' } };
+  let challenge;
+  const callbackPath = provider => '/api/feedback/' + provider + '/callback';
+  const providers = createLoginProviders(config, async (input, init) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    if (url.origin + url.pathname === 'https://open.feishu.cn/open-apis/authen/v2/oauth/token') {
+      assert.equal(req.method, 'POST');
+      const data = await req.json();
+      assert.equal(data.grant_type, 'authorization_code');
+      assert.equal(data.client_id, config.feishu.appId);
+      assert.equal(data.client_secret, config.feishu.appSecret);
+      assert.equal(data.redirect_uri, origin + studio + callbackPath('feishu'));
+      assert.equal(data.code, 'verified-code');
+      assert.equal(createHash('sha256').update(data.code_verifier).digest('base64url'), challenge);
+      return Response.json({ code: 0, access_token: 'test-user-token', expires_in: 7200 });
+    }
+    if (url.origin + url.pathname === 'https://open.feishu.cn/open-apis/authen/v1/user_info') {
+      assert.equal(req.headers.get('authorization'), 'Bearer test-user-token');
+      return Response.json({ code: 0, data: { open_id: 'same-subject', name: 'same-subject', tenant_key: 'tenant' } });
+    }
+    if (url.origin + url.pathname === 'https://qyapi.weixin.qq.com/cgi-bin/gettoken') {
+      assert.equal(url.searchParams.get('corpid'), config.wecom.corpId);
+      assert.equal(url.searchParams.get('corpsecret'), config.wecom.secret);
+      return Response.json({ errcode: 0, access_token: 'test-corp-token', expires_in: 7200 });
+    }
+    assert.equal(url.origin + url.pathname, 'https://qyapi.weixin.qq.com/cgi-bin/auth/getuserinfo');
+    assert.equal(url.searchParams.get('access_token'), 'test-corp-token');
+    assert.equal(url.searchParams.get('code'), 'verified-code');
+    return Response.json({ errcode: 0, userid: 'same-subject' });
+  });
+  const server = createRoleUnionServer({ origin, github: {}, storage, providers, sessionSecret: 'test session signing secret' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + server.address().port + studio;
+  const get = (path, cookie = '') => fetch(base + path, { redirect: 'manual', headers: { cookie } });
+  const next = '?next=' + encodeURIComponent(project);
+  const html = await (await get('/login' + next)).text();
+
+  async function begin(provider) {
+    const startPath = '/api/feedback/' + provider + '/start';
+    assert(html.includes(startPath));
+    const start = await get(startPath + next);
+    assert.equal(start.status, 302);
+    const url = new URL(start.headers.get('location'));
+    assert.equal(url.searchParams.get('redirect_uri'), origin + studio + callbackPath(provider));
+    if (provider === 'feishu') {
+      assert.equal(url.origin + url.pathname, 'https://accounts.feishu.cn/open-apis/authen/v1/authorize');
+      assert.equal(url.searchParams.get('client_id'), config.feishu.appId);
+      assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+      challenge = url.searchParams.get('code_challenge');
+    } else {
+      assert.equal(url.origin + url.pathname, 'https://login.work.weixin.qq.com/wwlogin/sso/login');
+      assert.equal(url.searchParams.get('appid'), config.wecom.corpId);
+      assert.equal(url.searchParams.get('agentid'), config.wecom.agentId);
+      assert.equal(url.searchParams.get('login_type'), 'CorpApp');
+    }
+    const state = url.searchParams.get('state');
+    assert(state);
+    return { callback: callbackPath(provider) + '?code=verified-code&state=' + encodeURIComponent(state),
+      cookie: start.headers.getSetCookie()[0].split(';')[0] };
+  }
+
+  async function signIn(provider) {
+    const { callback, cookie } = await begin(provider);
+    const success = await get(callback, cookie);
+    assert.equal(success.status, 303);
+    assert.equal(success.headers.get('location'), studio + project);
+    assert.equal((await get(callback, cookie)).status, 400);
+    const session = success.headers.getSetCookie().find(value => value.startsWith('roleunion_feedback='));
+    assert(session);
+    return session.split(';')[0];
+  }
+
+  const invalid = await begin('feishu');
+  assert.equal((await get(invalid.callback)).status, 400);
+  assert.equal((await get(invalid.callback + 'invalid', invalid.cookie)).status, 400);
+  const cancelled = await begin('wecom');
+  const denied = await get(cancelled.callback.replace('code=verified-code', 'error=access_denied'), cancelled.cookie);
+  assert.equal(denied.status, 303);
+  const retry = new URL(denied.headers.get('location'), origin);
+  assert.equal(retry.pathname, studio + '/login');
+  assert.equal(retry.searchParams.get('next'), project);
+  assert(!denied.headers.getSetCookie().some(value => value.startsWith('roleunion_feedback=')));
+  assert.equal((await get(cancelled.callback, cancelled.cookie)).status, 400);
+
+  const feishu = await signIn('feishu');
+  const wecom = await signIn('wecom');
+  const info = async cookie => {
+    const response = await get('/api' + project, cookie);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const author = await info(feishu);
+  assert.notEqual(author.userId, (await info(wecom)).userId);
+  const conversations = '/api' + project + '/conversations';
+  const create = await fetch(base + conversations, { method: 'POST',
+    headers: { origin, cookie: feishu, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+    body: JSON.stringify({ userId: author.userId }) });
+  assert.equal(create.status, 201);
+  const thread = await create.json();
+  assert.equal((await get(conversations + '/' + thread.id, wecom)).status, 404);
+  assert.equal((await get('/api/projects', feishu)).status, 401);
+  assert.equal((await fetch(base + '/api/feedback/logout', { method: 'POST', headers: { cookie: feishu, origin } })).status, 204);
+  assert.equal((await get('/api' + project, feishu)).status, 401);
+  assert.equal((await info(await signIn('feishu'))).latest, thread.id);
+  assert.equal((await info(wecom)).latest, null);
 });

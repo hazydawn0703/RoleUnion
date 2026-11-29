@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "nodemailer": "^10.6.1",
     "octokit": "^5.0.5",
     "zod": "^4.6.7"
   }

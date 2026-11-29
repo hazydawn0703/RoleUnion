@@ -17,9 +17,18 @@ export function el(tag, props = {}, ...children) {
   return node;
 }
 
+export const icon = name => el('i', { className: 'ui-icon icon-' + name, 'aria-hidden': 'true' });
+export const iconLabel = (name, label) => [icon(name), label];
+
+export function clearNotice() {
+  clearTimeout(noticeTimer);
+  notice.className = '';
+  notice.textContent = '';
+}
+
 export function show(message, error = false) {
   clearTimeout(noticeTimer);
-  notice.textContent = message;
+  notice.replaceChildren(...iconLabel(error ? 'circle-alert' : 'circle-check', message));
   notice.className = error ? 'visible error' : 'visible';
   noticeTimer = setTimeout(() => notice.className = '', error ? 10_000 : 4000);
 }
@@ -56,16 +65,21 @@ export const input = (name, value = '', props = {}) => el('input', { name, value
 export const textarea = (name, value = '', props = {}) => el('textarea', { name, value, rows: 4, required: true, ...props });
 export const muted = text => el('p', { className: 'muted' }, text);
 export const block = (...children) => el('section', { className: 'panel' }, children);
-export const details = (title, ...children) => el('details', {}, el('summary', {}, title), children);
-export const badge = (label, tone = '') => el('span', { className: 'badge ' + tone }, label);
+export const details = (title, ...children) => el('details', {}, el('summary', {}, iconLabel('chevron-right', title)), children);
+const statusIcons = {
+  accepted: 'circle-check', satisfied: 'circle-check', rejected: 'circle-x', returned: 'undo-2',
+  review: 'clock', queued: 'clock', verify: 'search', change: 'pencil', reported: 'bug',
+};
+export const badge = (label, tone = '') => el('span', { className: 'badge ' + tone },
+  statusIcons[tone] && icon(statusIcons[tone]), label);
 export const identity = (label, text) => el('div', { className: 'kv' }, el('span', {}, label), el('div', {}, text));
 export const date = value => new Date(value).toLocaleString('zh-CN');
 
 export async function api(path, body, explicitKey) {
   const content = body === undefined ? undefined : JSON.stringify(body);
-  const id = path + '\n' + content;
+  const id = explicitKey || path + '\n' + content;
   const key = explicitKey || pendingKeys.get(id) || crypto.randomUUID();
-  if (content !== undefined) pendingKeys.set(id, key);
+  if (content !== undefined && !explicitKey) pendingKeys.set(id, key);
   const response = await fetch(studioPath + '/api' + path, content === undefined ? {} : {
     method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: content,
   });

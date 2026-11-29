@@ -2,6 +2,7 @@ node_modules/
 data/
 .env
 .DS_Store
+.audit/
 
 # Proprietary source belongs in private repositories, never in this public worktree.
 apps/site/

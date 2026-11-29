@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -7,6 +8,10 @@ import { z } from 'zod';
 import { FileStorage } from '../../../packages/storage/src/fileStorage.js';
 import { createAnalysis } from './analysis.js';
 import { createAuth } from './auth.js';
+import { createFeedbackAuth } from './feedbackAuth.js';
+import { createLoginProviders } from './loginProviders.js';
+import { createEmailAuth } from './emailAuth.js';
+import { createResetMailer } from './mailer.js';
 import { createGitHub } from './github.js';
 import { createDeployKeys } from './deployKeys.js';
 import { HttpError, json, readJson, requireThat } from './http.js';
@@ -19,29 +24,37 @@ const publicAction = new RegExp('^/api/submit/(' + uuid + ')/(' + uuid + ')(?:/c
 const page = new RegExp('^/(?:projects/' + uuid + '|submit/' + uuid + '/' + uuid + ')?$');
 const studioPath = '/apps/studio';
 const studio = new URL('../../studio/', import.meta.url);
+const studioRequire = createRequire(new URL('package.json', studio));
 const assets = {
+  '/lucide.css': ['text/css', studioRequire.resolve('lucide-static/font/lucide.css')],
+  '/lucide.woff2': ['font/woff2', studioRequire.resolve('lucide-static/font/lucide.woff2')],
   '/brand-mark.png': ['image/png', new URL('brand-mark.png', studio)],
   '/favicon.ico': ['image/x-icon', new URL('favicon.ico', studio)],
   '/whale.webp': ['image/webp', new URL('whale.webp', studio)],
   '/paper-relief.webp': ['image/webp', new URL('paper-relief.webp', studio)],
   '/submission.css': ['text/css', new URL('submission.css', studio)],
+  '/whaleStage.js': ['text/javascript', new URL('src/whaleStage.js', studio)],
+  '/submission.js': ['text/javascript', new URL('src/submission.js', studio)],
+  '/login.js': ['text/javascript', new URL('src/login.js', studio)],
   '/app.js': ['text/javascript', new URL('src/app.js', studio)],
   '/pm.js': ['text/javascript', new URL('src/pm.js', studio)],
   '/ui.js': ['text/javascript', new URL('src/ui.js', studio)],
   '/styles.css': ['text/css', new URL('styles.css', studio)],
 };
 
-export function createRoleUnionServer({ origin, github, model, storage, sessionSecret, deployKeys = createDeployKeys(storage.baseDir) }) {
+export function createRoleUnionServer({ origin, github, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
+  const feedbackAuth = createFeedbackAuth({ origin, studioPath, providers });
+  const emailAuth = createEmailAuth({ dataDir: storage.baseDir, secret: sessionSecret, sendResetCode });
   const auth = createAuth({ secret: sessionSecret, origin, studioPath, github });
   const projects = createProjects({ github, deployKeys, analysis: createAnalysis(model), storage });
   projects.resume();
   const publicPosts = new Map();
   const activeConversations = new Set();
 
-  function limit(request) {
+  function limit(request, operation = 'submit') {
     const time = Date.now();
     for (const [ip, window] of publicPosts) if (window.until <= time) publicPosts.delete(ip);
-    const ip = request.socket.remoteAddress;
+    const ip = operation + '/' + request.socket.remoteAddress;
     const window = publicPosts.get(ip) || { count: 0, until: time + 60_000 };
     requireThat(window.count < 40, 429, '提交过于频繁，请稍后再试。');
     window.count += 1;
@@ -49,26 +62,28 @@ export function createRoleUnionServer({ origin, github, model, storage, sessionS
   }
 
   async function handlePublic(request, response, path, match) {
+    const user = feedbackAuth.requireUser(request);
     const [, projectId, invite, conversationId, action] = match;
     if (request.method === 'GET') {
-      if (conversationId && !action) return json(response, 200, projects.conversation(projectId, invite, conversationId));
-      if (!conversationId && !path.endsWith('/conversations')) return json(response, 200, projects.publicInfo(projectId, invite));
+      if (conversationId && !action) return json(response, 200, projects.conversation(user.id, projectId, invite, conversationId));
+      if (!conversationId && !path.endsWith('/conversations')) return json(response, 200, projects.publicInfo(user, projectId, invite));
     }
     requireThat(request.method === 'POST', 404, '找不到此操作。');
     limit(request);
     const key = z.uuid().parse(request.headers['idempotency-key']);
-    const body = await readJson(request);
+    const body = await readJson(request, action === 'message' ? 14_100_000 : undefined);
     requireThat(body && typeof body === 'object' && !Array.isArray(body), 400, '请求正文必须为对象。');
     if (path.endsWith('/conversations') && !conversationId) {
-      return json(response, 201, await projects.start(projectId, invite, key));
+      requireThat(body.userId === user.id, 409, '登录账号已变化，请刷新页面后开始对话。');
+      return json(response, 201, await projects.start(user.id, projectId, invite, key));
     }
     requireThat(conversationId && action, 404, '找不到此操作。');
     requireThat(!activeConversations.has(conversationId), 409, '正在处理这段对话，请稍后再试。');
     activeConversations.add(conversationId);
     try {
       const result = action === 'message'
-        ? await projects.message(projectId, invite, conversationId, body, key)
-        : await projects.submit(projectId, invite, conversationId, body, key);
+        ? await projects.message(user.id, projectId, invite, conversationId, body, key)
+        : await projects.submit(user.id, projectId, invite, conversationId, body, key);
       return json(response, 200, result);
     } finally {
       activeConversations.delete(conversationId);
@@ -91,9 +106,53 @@ export function createRoleUnionServer({ origin, github, model, storage, sessionS
       const path = url.pathname.slice(studioPath.length);
       if (method === 'POST') requireThat(request.headers.origin === origin, 403, '请求来源无效。');
       if (method === 'GET' && path === '/api/health') return json(response, 200, { status: 'ok' });
+      const providerRoute = /^\/api\/feedback\/(feishu|wecom)\/(start|callback)$/.exec(path);
+      if (method === 'GET' && (path === '/login' || providerRoute)) {
+        const next = url.searchParams.get('next') ?? '';
+        requireThat(!next || (next.startsWith('/submit/') && page.test(next)), 400, '登录返回地址无效。');
+        if (providerRoute) {
+          const [, provider, action] = providerRoute;
+          requireThat(providers[provider], 404, '该登录方式尚未启用。');
+          if (action === 'start') {
+            limit(request);
+            return feedbackAuth.start(request, response, provider, next);
+          }
+          return await feedbackAuth.finish(request, response, provider, url.searchParams);
+        }
+        const providerLinks = Object.entries({ feishu: '飞书', wecom: '企业微信' }).map(([key, label]) => {
+          if (!providers[key]) return '<button type="button" disabled><i class="ui-icon icon-lock-keyhole" aria-hidden="true"></i>' + label + '登录（未配置）</button>';
+          return '<a class="button" href="' + studioPath + '/api/feedback/' + key + '/start?next='
+            + encodeURIComponent(next) + '"><i class="ui-icon icon-log-in" aria-hidden="true"></i>' + label + '登录</a>';
+        }).join('');
+        const html = readFileSync(new URL('login.html', studio), 'utf8')
+          .replace('{{returnPath}}', next ? studioPath + next : '')
+          .replace('{{providerLinks}}', providerLinks)
+          .replace('{{loginStatus}}', url.searchParams.has('error') ? '授权未完成，请重新登录。'
+            : feedbackAuth.current(request) ? '已登录。请打开项目反馈链接，或选择其他账号。' : '');
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
+        return;
+      }
+      const emailRoute = /^\/api\/email\/(lookup|login|register|reset-request|reset-verify|reset-password)$/.exec(path);
+      if (method === 'POST' && emailRoute) {
+        limit(request, 'login');
+        const input = await readJson(request, 4096);
+        const action = emailRoute[1];
+        if (action === 'lookup') return json(response, 200, await emailAuth.lookup(input));
+        if (action === 'reset-request') return json(response, 200, await emailAuth.requestReset(input));
+        if (action === 'reset-verify') return json(response, 200, await emailAuth.verifyReset(input));
+        if (action === 'reset-password') {
+          const user = await emailAuth.resetPassword(input);
+          feedbackAuth.revoke(user.id);
+          return json(response, 200, {});
+        }
+        const user = await emailAuth[action](input);
+        feedbackAuth.establish(request, response, user);
+        return json(response, 200, {});
+      }
+      if (method === 'POST' && path === '/api/feedback/logout') return feedbackAuth.logout(request, response);
       if (method === 'GET' && path === '/api/auth/login') {
         const projectId = z.uuid().safeParse(url.searchParams.get('project'));
-        return auth.start(response, projectId.success ? projectId.data : null);
+        return auth.start(response, projectId.success ? '/projects/' + projectId.data : '/');
       }
       if (method === 'GET' && path === '/api/auth/callback') return await auth.finish(request, response, url.searchParams);
       if (method === 'POST' && path === '/api/auth/logout') return auth.logout(request, response);
@@ -101,7 +160,21 @@ export function createRoleUnionServer({ origin, github, model, storage, sessionS
       if (publicMatch) return await handlePublic(request, response, path, publicMatch);
       const asset = Object.hasOwn(assets, path) && assets[path];
       if (method === 'GET' && (asset || page.test(path))) {
-        const [type, file] = asset || ['text/html', new URL('index.html', studio)];
+        if (!asset && path.startsWith('/submit/')) {
+          try {
+            feedbackAuth.requireUser(request);
+          } catch (error) {
+            if (error.status === 401) {
+              response.writeHead(302, { location: studioPath + '/login?next=' + encodeURIComponent(path) }).end();
+              return;
+            }
+            throw error;
+          }
+        }
+        const [type, file] = asset || ['text/html', new URL(path.startsWith('/submit/') ? 'submission.html' : 'index.html', studio)];
+        if (!asset && path.startsWith('/submit/')) {
+          response.setHeader('content-security-policy', "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+        }
         response.writeHead(200, { 'content-type': type + '; charset=utf-8' }).end(readFileSync(file));
         return;
       }
@@ -166,6 +239,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     apiKey: env.ROLEUNION_LLM_API_KEY,
   });
   const dataDir = env.ROLEUNION_DATA_DIR || fileURLToPath(new URL('../../../data', import.meta.url));
-  createRoleUnionServer({ origin, github, model, storage: new FileStorage(dataDir), sessionSecret: env.ROLEUNION_SESSION_SECRET })
+  createRoleUnionServer({ origin, github, model, storage: new FileStorage(dataDir), sessionSecret: env.ROLEUNION_SESSION_SECRET,
+    sendResetCode: createResetMailer(env),
+    providers: createLoginProviders({
+      feishu: { appId: env.ROLEUNION_FEISHU_APP_ID, appSecret: env.ROLEUNION_FEISHU_APP_SECRET },
+      wecom: { corpId: env.ROLEUNION_WECOM_CORP_ID, agentId: env.ROLEUNION_WECOM_AGENT_ID, secret: env.ROLEUNION_WECOM_SECRET },
+    }) })
     .listen(port, host, () => console.log('RoleUnion: ' + origin));
 }

@@ -6,9 +6,12 @@ export function createModel({
   name,
   fetchImpl = fetch,
 }) {
-  return async function runModel(task, instructions, data, schema) {
+  return async function runModel(task, instructions, data, schema, images = []) {
     if (!apiKey || !name) throw new Error('Model credentials are missing');
     const contract = JSON.stringify(z.toJSONSchema(schema, { io: 'output' }));
+    const input = JSON.stringify({ task, data });
+    const content = images.length ? [{ type: 'text', text: input },
+      ...images.map(url => ({ type: 'image_url', image_url: { url } }))] : input;
     const response = await fetchImpl(new URL('chat/completions', baseUrl.replace(/\/?$/, '/')), {
       method: 'POST',
       headers: {
@@ -30,7 +33,7 @@ export function createModel({
               contract,
             ].join('\n'),
           },
-          { role: 'user', content: JSON.stringify({ task, data }) },
+          { role: 'user', content },
         ],
       }),
     });

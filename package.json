@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "node --watch apps/server/src/server.js",
     "start": "node apps/server/src/server.js",
-    "test": "node --test scripts/product-flow.test.js",
+    "test": "node --test scripts/product-flow.test.js scripts/email-auth.test.js scripts/requirements.test.js",
     "check:open-source-boundary": "node scripts/check-open-source-boundary.js",
     "check": "npm run check:open-source-boundary && npm test"
   }
