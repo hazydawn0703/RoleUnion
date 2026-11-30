@@ -127,7 +127,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     authorizationUrl: token => 'https://github.com/login/oauth/authorize?state=' + token,
     signIn: async login => ({ id: login, login }),
     account: async (_user, login) => ({ id: login, login }),
-    repositories: async user => user.id === 'tech' ? [repo] : [],
+    repositories: async user => ['tech', 'owner', 'editor'].includes(user.id) ? [repo] : [],
     open: async (_repo, _branch, pinned) => {
       if (state.blocked) throw new HttpError(503, 'GitHub access revoked.');
       return {
@@ -203,8 +203,13 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const other = await login('other');
     const tech = await login('tech');
     const editor = await login('editor');
-    const create = { name: 'Store', sources: [{ type: 'inline', title: 'Roadmap', text: repoPolicy }] };
-    await api('/projects', { body: { ...create, sources: [{ type: 'repository', path: 'docs/roadmap.md' }] }, cookie, expected: 422 });
+    const create = { name: 'Store', repository: { repoId: repo.id, installation: repo.installation, branch: 'main' }, sources: [{ type: 'inline', title: 'Roadmap', text: repoPolicy }] };
+    await api('/projects', { body: { name: 'Missing repository', sources: create.sources }, cookie, expected: 422 });
+    const failedKey = randomUUID();
+    state.governanceBlocked = true;
+    await api('/projects', { body: create, cookie, key: failedKey, expected: 503 });
+    assert.equal((await api('/projects', { cookie })).length, 0);
+    state.governanceBlocked = false;
     const key = randomUUID();
     const { id } = await api('/projects', { body: create, cookie, key });
     assert.equal((await api('/projects', { body: create, cookie, key })).id, id);
@@ -212,8 +217,9 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const get = () => api(path, { cookie });
     const act = (command, body, expected) => api(path + '/' + command, { cookie, body, expected });
     const initial = await get();
-    assert.equal(initial.repo, null);
-    assert.equal(initial.sha, null);
+    assert.equal(initial.repo.name, repo.name);
+    assert.equal(initial.sha, state.sha);
+    assert.equal(initial.governance.status, 'synced');
     await api(path, { cookie: other, expected: 404 });
     const invite = '/submit/' + id + '/' + initial.invite;
     await api(invite, { expected: 401 });
@@ -283,12 +289,12 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       assert.fail('Timed out waiting for pipeline');
     }
     const a = await submit('Need order refund lines', true);
-    const waiting = await when(p => p.needs[0]?.work.status === 'waiting-repository');
+    const waiting = await when(p => p.needs[0]?.work.status === 'done');
     assert.equal(waiting.needs[0].decisions[0].verdict, 'accepted');
-    assert.equal(waiting.needs[0].analysis, undefined);
-    assert(!state.calls.includes('select-files'));
+    assert(waiting.needs[0].analysis);
+    assert(state.calls.includes('select-files'));
     const connect = { repoId: repo.id, installation: repo.installation, branch: 'main' };
-    await act('connect-repository', connect, 403);
+    await act('connect-repository', connect, 409);
     await act('invite-member', { login: 'tech', role: 'connector' });
     await act('invite-member', { login: 'editor', role: 'editor' });
     const memberAction = (cookie, command, body, expected) => api(path + '/' + command, { cookie, body, expected });
@@ -297,19 +303,18 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await memberAction(other, 'accept-invite', {}, 404);
     await memberAction(tech, 'accept-invite', {});
     await memberAction(editor, 'accept-invite', {});
-    assert.deepEqual(Object.keys(await api(path, { cookie: tech })).sort(), ['id','name','repo','branch','sha','role'].sort());
+    assert.deepEqual(Object.keys(await api(path, { cookie: tech })).sort(), ['id','name','repo','branch','sha','role','governance'].sort());
     await memberAction(tech, 'refresh', {}, 403);
     await memberAction(tech, 'edit-project', create, 403);
     const edit = { name: 'Finance', sources: [{ ...create.sources[0], title: 'Finance priorities' }], revision: (await get()).revision };
     await memberAction(editor, 'edit-project', edit);
-    await when(p => p.needs[0].work.status === 'waiting-repository');
+    await when(p => p.needs[0].work.status === 'done');
     assert.equal((await get()).name, 'Finance');
     assert.equal((await get()).sources[0].title, 'Finance priorities');
     await memberAction(editor, 'edit-project', edit, 409);
     await memberAction(editor, 'invite-member', { login: 'other', role: 'editor' }, 403);
     await memberAction(editor, 'connect-repository', connect, 403);
-    await memberAction(tech, 'connect-repository', { ...connect, repoId: 999 }, 403);
-    await memberAction(tech, 'connect-repository', connect);
+    await memberAction(tech, 'connect-repository', { ...connect, repoId: 999 }, 409);
     await memberAction(tech, 'connect-repository', connect, 409);
     await when(project => project.candidates.length === 1);
     const second = await api('/projects', { body: { ...create, name: 'Second' }, cookie: editor });
@@ -318,21 +323,15 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await api('/projects/' + second.id, { cookie, expected: 404 });
     const secondAction = (command, body, expected, actor = editor) =>
       api('/projects/' + second.id + '/' + command, { cookie: actor, body, expected });
-    const target = { name: 'external/private', branch: 'main' };
-    await secondAction('prepare-deploy-key', target, 404, other);
-    await secondAction('prepare-deploy-key', { ...target, name: 'file:///repo' }, 422);
-    await secondAction('prepare-deploy-key', target);
-    await secondAction('connect-deploy-key', {}, 409);
-    await secondAction('verify-deploy-key', {}, 422);
-    state.keyAuthorized = true;
-    const modelCount = state.calls.length;
-    await secondAction('verify-deploy-key', {});
-    const verified = await api('/projects/' + second.id, { cookie: editor });
-    assert.equal(verified.pendingKey.verified.sha, state.sha);
-    assert.equal(verified.repo, null);
-    assert.equal(state.calls.length, modelCount);
-    await secondAction('connect-deploy-key', { sha: state.sha });
-    assert.equal((await api('/projects/' + second.id, { cookie: editor })).repo.type, 'deploy-key');
+    await secondAction('disconnect-repository', { revision: 0, repository: repo.name }, 404, other);
+    const secondBefore = await api('/projects/' + second.id, { cookie: editor });
+    await secondAction('disconnect-repository', { revision: secondBefore.revision, repository: repo.name });
+    assert.equal((await api('/projects/' + second.id, { cookie: editor })).repo, null);
+    state.governanceBlocked = true;
+    await secondAction('connect-repository', connect, 503);
+    assert.equal((await api('/projects/' + second.id, { cookie: editor })).repo, null);
+    state.governanceBlocked = false;
+    await secondAction('connect-repository', connect);
     await act('remove-member', { id: 'tech' });
     await api(path, { cookie: tech, expected: 404 });
     await submit('Need net totals for reconciliation');

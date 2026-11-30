@@ -45,78 +45,89 @@ function sourceEditor(sources, connected) {
   };
 }
 
-async function home(selectedId) {
+function repositoryPicker(installUrl) {
+  const select = el('select', { name: 'repository', required: true, disabled: true, 'aria-label': '代码仓库' }, el('option', { value: '' }, '先加载已授权仓库'));
+  const branch = input('branch', '', { placeholder: 'main' });
+  let repos = [];
+  const status = muted('创建前会验证实际写入权限，并初始化治理目录。');
+  const load = async () => {
+    repos = await api('/repositories');
+    select.replaceChildren(el('option', { value: '' }, repos.length ? '请选择代码仓库' : '没有可写仓库'));
+    repos.forEach(repo => select.append(el('option', { value: repo.id + '/' + repo.installation }, repo.name)));
+    select.disabled = !repos.length;
+    status.textContent = repos.length ? '选择仓库后填写产品规划，验证成功才会创建项目。' : '请授予 GitHub App Contents 读写权限，并确认你的账号拥有仓库写权限，然后重新加载。';
+  };
+  select.addEventListener('change', () => { branch.value = repos.find(r => r.id + '/' + r.installation === select.value)?.branch || ''; });
+  return { controls: block(el('h2', {}, '01 · 关联可写仓库'), field('代码仓库', select), field('基准分支', branch), status,
+    row(button(iconLabel('refresh-cw', '加载已授权仓库'), load), installUrl && el('a', { href: installUrl, target: '_blank', rel: 'noreferrer' }, '授权 GitHub App'))),
+    read() {
+      const repo = repos.find(r => r.id + '/' + r.installation === select.value);
+      if (!repo) throw new Error('请先选择已获得写权限的代码仓库。');
+      return { repoId: repo.id, installation: repo.installation, branch: branch.value };
+    } };
+}
+
+function disconnectControl(project, perform) {
+  if (!project.repo) return muted('未关联仓库');
+  if (!['owner', 'connector'].includes(project.role)) return muted('请联系项目负责人或仓库管理员解除关联。');
+  const name = typeof project.repo === 'string' ? project.repo : project.repo.name;
+  return details('解除仓库关联', muted('解除后停止代码分析和治理同步，保留需求、PRD、评审和仓库历史。GitHub 上的治理分支保留。'),
+    submit('确认解除关联', async data => {
+      if (data.get('repository') !== name) throw new Error('输入的仓库名称不匹配。');
+      await perform({ repository: name, revision: project.revision });
+    }, field('输入 ' + name + ' 以确认', input('repository', '', { autocomplete: 'off' }))));
+}
+
+async function home(installUrl, selectedId) {
   const projects = await api('/projects');
-  function view(selected, editing = false) {
-    let panel;
-    if (!selected || editing) {
-      const plans = sourceEditor(selected?.sources || [{ type: 'inline' }], Boolean(selected?.repo));
-      panel = block(el('h2', {}, editing ? '编辑项目' : '创建项目'), submit(editing ? iconLabel('save', '保存修改') : iconLabel('folder-plus', '创建项目'), async data => {
+  function view(selected, mode = 'list') {
+    const top = heading('项目工作台', '将用户反馈整理成有依据的产品决策。', button(iconLabel('plus', '创建项目'), () => view(null, 'create'), 'primary'));
+    if (mode === 'create' || mode === 'edit') {
+      const editing = mode === 'edit';
+      const picker = editing ? null : repositoryPicker(installUrl);
+      const plans = sourceEditor(selected?.sources || [{ type: 'inline' }], editing ? Boolean(selected.repo) : true);
+      const form = submit(editing ? '保存修改' : '验证写权限并创建项目', async data => {
         const body = { name: data.get('name'), sources: plans.read() };
         if (editing) {
           await api('/projects/' + selected.id + '/edit-project', { ...body, revision: selected.revision });
-          await home(selected.id);
-          show('已保存项目。');
-        } else {
-          const result = await api('/projects', body);
-          location.assign(studioPath + '/projects/' + result.id);
+          return home(installUrl, selected.id);
         }
-      }, field('项目名称', input('name', selected?.name, { maxLength: 240 })), plans.controls),
-      editing && button(iconLabel('x', '取消'), () => view(selected)));
-    } else {
-      panel = block(el('h2', {}, '项目详情'), identity('项目名称', selected.name),
-        selected.sources && el('div', { className: 'source-list' }, el('h3', {}, '判断需求方向的依据'),
-          selected.sources.map(source => source.type === 'inline' ? identity(source.title, source.text) : muted(source.path))),
-        row(el('a', { className: 'primary button', href: studioPath + '/projects/' + selected.id }, iconLabel('arrow-right', '进入项目')),
-          selected.sources && button(iconLabel('pencil', '编辑项目'), () => view(selected, true))));
+        const result = await api('/projects', { ...body, repository: picker.read() });
+        location.assign(studioPath + '/projects/' + result.id);
+      }, picker?.controls, block(el('h2', {}, editing ? '项目资料' : '02 · 定义产品规划'),
+        field('项目名称', input('name', selected?.name, { maxLength: 240, placeholder: '例如：客户服务平台' })), plans.controls));
+      render(top, el('div', { className: 'creation-layout' }, el('section', { className: 'creation-main' }, row(button('返回项目列表', () => view())), form),
+        el('aside', { className: 'creation-guide' }, el('h2', {}, '准备好再开始'), identity('仓库授权', '账号拥有写权限，GitHub App 获得 Contents 读写权限。'),
+          identity('治理记录', '创建时实际写入专用分支，验证失败不会创建项目。'), identity('产品规划', '用于判断需求方向，后续可随产品演进更新。'))));
+      return;
     }
-    render(heading('项目', '从用户原始需求生成有依据、可评审的 PRD。'), el('div', { className: 'home-grid' },
-      block(row(el('h2', {}, '我的项目'), selected && button(iconLabel('folder-plus', '新建项目'), () => view())),
-        projects.length ? projects.map(project => el('button', { type: 'button', className: 'project-card',
-          'aria-pressed': String(project === selected), onclick: () => view(project) },
-        el('strong', {}, project.name), muted([roles[project.role], project.repo].filter(Boolean).join(' · ')))) : muted('创建首个项目后，便可邀请用户提交需求。')), panel));
+    const list = el('div', { className: 'project-list' });
+    function paint(query = '') {
+      const visible = projects.filter(p => (p.name + ' ' + (p.repo || '')).toLowerCase().includes(query.toLowerCase()));
+      list.replaceChildren(...(visible.length ? visible.map(project => block(
+        el('div', { className: 'project-row' }, el('div', { className: 'project-title' }, icon('folder'), el('div', {},
+          el('a', { className: 'project-name', href: studioPath + '/projects/' + project.id }, project.name), muted(project.repo || '尚未关联代码仓库'))),
+        row(badge(roles[project.role]), badge(project.governanceStatus === 'synced' ? '治理已同步' : project.repo ? '治理待处理' : '未关联', project.governanceStatus === 'synced' ? 'accepted' : 'review'))),
+        row(muted((project.needCount ?? 0) + ' 条需求'), project.blockedCount > 0 && badge(project.blockedCount + ' 条待补齐', 'rejected'),
+          el('a', { className: 'button', href: studioPath + '/projects/' + project.id }, '进入工作区'),
+          project.sources && button('编辑资料', () => view(project, 'edit'))),
+        project.role !== 'invited' && disconnectControl(project, async body => {
+          await api('/projects/' + project.id + '/disconnect-repository', body); await home(installUrl);
+        }))) : [block(el('h2', {}, projects.length ? '未找到匹配项目' : '创建你的第一个项目'), muted('先连接可写仓库，让每项产品决策都有可追溯的记录。'))]));
+    }
+    paint();
+    render(top, el('div', { className: 'workspace-summary' }, identity('项目', projects.length), identity('待补齐需求', projects.reduce((n,p)=>n+(p.blockedCount || 0),0)), identity('已关联仓库', projects.filter(p=>p.repo).length)),
+      el('div', { className: 'list-toolbar' }, field('搜索项目', input('search', '', { type: 'search', required: false, placeholder: '项目名称或代码仓库', oninput: event => paint(event.target.value) }))), list);
   }
-  view(projects.find(project => project.id === selectedId));
+  view(projects.find(p => p.id === selectedId));
 }
 
 function repositoryPanel(project, action, installUrl) {
-  if (project.repo) return block(el('h2', {}, '已连接仓库'), identity(project.repo.name, project.branch + ' · ' + project.sha),
-    governancePanel(project, action, installUrl));
-  const controls = el('div');
-  const load = async () => {
-    const repos = await api('/repositories');
-    if (!repos.length) {
-      controls.replaceChildren(muted('未找到可连接的仓库。请用拥有目标仓库管理权限的账号安装或配置 App，组织要求审批时请联系组织所有者。'));
-      return;
-    }
-    const picker = el('select', { name: 'repo' }, repos.map((r, i) => el('option', { value: String(i) }, r.name)));
-    const branch = input('branch', repos[0].branch, { maxLength: 240 });
-    picker.addEventListener('change', () => branch.value = repos[Number(picker.value)].branch);
-    controls.replaceChildren(submit(iconLabel('link', '确认连接仓库'), data => {
-      const repository = repos[Number(data.get('repo'))];
-      return action('connect-repository', { repoId: repository.id, installation: repository.installation, branch: data.get('branch') });
-    }, field('GitHub 仓库', picker), field('基准分支', branch),
-    muted('接入后自动建立需求治理分支，请授予 GitHub App Contents 读写权限。RoleUnion 将向配置的模型发送分析所需的代码片段，项目负责人和产品协作者可查看引用与 PRD。')));
-  };
-  const pending = project.pendingKey;
-  const setup = submit(iconLabel('key-round', '准备项目公钥'), data => action('prepare-deploy-key', Object.fromEntries(data)),
-    field('仓库（owner/repo）', input('name', pending?.name, { placeholder: 'your-team/product' })),
-    field('基准分支', input('branch', pending?.branch || 'main')));
-  return block(el('h2', {}, '连接 GitHub 仓库'), el('h3', {}, '仓库专用只读密钥'),
-    pending ? details('修改目标仓库或分支', setup) : setup,
-    pending && identity('目标仓库', pending.name + ' · ' + pending.branch),
-    pending && el('a', { href: 'https://github.com/' + pending.name + '/settings/keys', target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '打开此仓库的 Deploy keys')),
-    pending && muted('请仓库管理员添加以下公钥，保持 Allow write access 未勾选。移除 GitHub 上的这把公钥即可撤销读取。'),
-    pending && el('pre', {}, pending.publicKey),
-    pending && row(button(iconLabel('copy', '复制给仓库管理员'), async () => {
-      await navigator.clipboard.writeText('请在 https://github.com/' + pending.name + '/settings/keys 添加此 Deploy key，保持 Allow write access 未勾选。\n' + pending.publicKey);
-      show('已复制只读授权说明和公钥。');
-    }), button(iconLabel('shield-check', '验证只读连接'), () => action('verify-deploy-key', { attempt: crypto.randomUUID() }))),
-    pending?.verified && identity('已验证的提交和可分析文件数', pending.verified.sha + ' · ' + pending.verified.files),
-    pending?.verified && muted('启用后，RoleUnion 会把分析所需的代码片段发送给已配置的模型，项目负责人和产品协作者可查看引用。'),
-    pending?.verified && button(iconLabel('plug', '连接并启用代码分析'), () => action('connect-deploy-key', { sha: pending.verified.sha }), 'primary'),
-    details('通过已有 GitHub App 安装接入', row(button(iconLabel('list-restart', '加载已授权仓库'), load),
-      installUrl && el('a', { href: installUrl, target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '配置现有 GitHub App'))), controls));
+  if (project.repo) return block(el('h2', {}, '代码仓库'), identity(project.repo.name, project.branch + ' · ' + project.sha),
+    governancePanel(project, action, installUrl), disconnectControl(project, body => action('disconnect-repository', body)));
+  const picker = repositoryPicker(installUrl);
+  return block(el('h2', {}, '关联代码仓库'), muted('历史需求和评审已保留。重新关联前必须验证仓库写权限。'),
+    submit('验证写权限并关联', () => action('connect-repository', picker.read()), picker.controls));
 }
 
 function governancePanel(project, action, installUrl) {
@@ -133,7 +144,7 @@ function governancePanel(project, action, installUrl) {
       button('启用治理仓', async () => {
         const repos = await api('/repositories');
         const repo = repos.find(repo => repo.name === project.repo.name);
-        if (!repo) throw new Error('请先为关联仓库安装 GitHub App，并使用仓库管理员账号授权。');
+        if (!repo) throw new Error('请先为关联仓库授予 GitHub App Contents 读写权限，并使用具有仓库写权限的账号授权。');
         return action('enable-governance', { repoId: repo.id, installation: repo.installation });
       })));
 }
@@ -150,6 +161,7 @@ function teamPanel(project, action) {
 }
 
 function codeLink(project, sha, ref) {
+  if (ref.url) return ref.url;
   return 'https://github.com/' + project.repo.name.split('/').map(encodeURIComponent).join('/')
     + '/blob/' + sha + '/' + ref.path.split('/').map(encodeURIComponent).join('/')
     + '#L' + ref.start + '-L' + ref.end;
@@ -169,7 +181,7 @@ function planEvidence(project, decision) {
     return el('blockquote', {}, ref.quote,
       el('footer', {}, source.type === 'repository'
         ? el('a', { target: '_blank', rel: 'noreferrer',
-          href: codeLink(project, source.sha, { path: source.path, start: 1, end: 1 }).split('#')[0] }, iconLabel('external-link', source.path))
+          href: codeLink(project, source.sha, { ...source, start: 1, end: 1 }).split('#')[0] }, iconLabel('external-link', source.path))
         : source.title));
   });
 }
@@ -183,7 +195,7 @@ function exportVersion(project, version) {
       const source = sources[ref.index];
       const label = source.path || source.title;
       const location = source.sha
-        ? '[' + label + '](' + codeLink(project, source.sha, { path: source.path, start: 1, end: 1 }).split('#')[0] + ')'
+        ? '[' + label + '](' + codeLink(project, source.sha, { ...source, start: 1, end: 1 }).split('#')[0] + ')'
         : label;
       return '- 规划 ' + location + ' · ' + ref.quote.replaceAll('\n', '\n  ');
     });
@@ -237,6 +249,24 @@ async function openProject(path, installUrl) {
   }
 
   function needCard(need) {
+    if (need.blocked) return block(row(badge('已拦截 · 使用信息不完整', 'rejected'), muted('暂停分析、评审和开发')), el('h2', {}, need.problem),
+      identity('使用场景', need.context), feedbackEvidence(need),
+      details('记录用户补充信息', muted('请先与用户确认，再如实记录原话。'),
+        submit('确认补齐并继续处理', data => action('complete-assessment', {
+          needId: need.id, revision: project.revision, source: data.get('source'), confirmed: data.get('confirmed') === 'on',
+          assessment: {
+            impact: { level: data.get('impactLevel'), description: data.get('impactQuote'), quote: data.get('impactQuote') },
+            frequency: { level: data.get('frequencyLevel'), description: data.get('frequencyQuote'), quote: data.get('frequencyQuote') },
+          },
+        }), el('div', { className: 'form-grid' },
+          field('影响范围等级', el('select', { name: 'impactLevel', required: true }, el('option', { value: '' }, '选择用户确认的范围'),
+            ...Object.entries({ individual: '个人', team: '单个团队', teams: '多个团队', organization: '整个组织', ecosystem: '跨组织或全部用户' }).map(([value,label]) => el('option', { value }, label)))),
+          field('发生频率等级', el('select', { name: 'frequencyLevel', required: true }, el('option', { value: '' }, '选择用户确认的频率'),
+            ...Object.entries({ rare: '偶发或一次性', monthly: '每月', weekly: '每周', daily: '每天', continuous: '每天多次或持续发生' }).map(([value,label]) => el('option', { value }, label))))),
+        field('影响范围 · 用户原话', textarea('impactQuote', '', { maxLength: 500, rows: 2 })),
+        field('发生频率 · 用户原话', textarea('frequencyQuote', '', { maxLength: 500, rows: 2 })),
+        field('确认来源（如访谈时间、反馈链接）', input('source', '', { maxLength: 240 })),
+        field('以上信息已向用户确认', input('confirmed', 'on', { type: 'checkbox' })))));
     const decision = need.decisions.at(-1);
     const active = decision?.planId === project.planId ? decision : null;
     const analysis = need.analysis;
@@ -341,8 +371,9 @@ async function openProject(path, installUrl) {
       block(el('div', { className: 'card-heading' }, el('h2', {}, version.sections.title),
         badge(decision ? prdStatus[decision.verdict] : '待评审', decision?.verdict || 'review')),
         decision && identity('评审意见', decision.reason), body, provenance,
-        decision?.verdict === 'accepted' && button(iconLabel('download', '导出 Markdown'), () => exportVersion(project, version), 'primary')),
-      version.id === latest.id && !decision && block(
+        version.blocked && el('div', { className: 'blocking-banner' }, '此版本缺少完整的影响范围或发生频率，已拦截评审与导出。补齐需求后，请重新生成 PRD。'),
+        decision?.verdict === 'accepted' && !version.blocked && button(iconLabel('download', '导出 Markdown'), () => exportVersion(project, version), 'primary')),
+      version.id === latest.id && !decision && !version.blocked && block(
         details('编辑草案', submit(iconLabel('save', '保存新版本'), data => action('edit-draft', {
           draftId: draft.id, versionId: version.id, sections: Object.fromEntries(data),
         }), Object.entries(sections).map(([key, label]) =>
@@ -405,12 +436,12 @@ async function openProject(path, installUrl) {
     ];
     let content;
     if (tab === 'needs') {
-      const visible = project.needs.filter(need => needFilter === 'all'
+      const visible = project.needs.filter(need => needFilter === 'all' || (needFilter === 'blocked' && need.blocked)
         || (needFilter === 'active' ? !['已上线', '已拒绝'].includes(need.implementationStatus) : need.implementationStatus === needFilter));
       content = [field('实现状态筛选', el('select', { 'aria-label': '实现状态筛选', onchange: event => { needFilter = event.target.value; view(); } },
-        [['active', '待处理（默认隐藏已上线、已拒绝）'], ['all', '全部'], ...implementationStatuses.map(s => [s, s])]
+        [['active', '待处理'], ['blocked', '被拦截 · 待补齐'], ['all', '全部'], ...implementationStatuses.map(s => [s, s])]
           .map(([value, label]) => el('option', { value, selected: needFilter === value }, label)))),
-      muted('按优先级从高到低排列；未收集影响范围和发生频率的需求显示为待补充。'),
+      muted('按优先级从高到低排列。缺少影响范围或发生频率的需求会被拦截。'),
       ...(visible.length ? visible.sort((a, b) => (b.priorityScore ?? -1) - (a.priorityScore ?? -1)).map(needCard)
         : [block(el('h2', {}, '暂无符合筛选条件的需求'))])];
     } else if (tab === 'bugs') {
@@ -442,31 +473,39 @@ async function openProject(path, installUrl) {
         project.role === 'owner' && repositoryPanel(project, action, installUrl)];
       if (project.role === 'editor' && project.repo) content.push(governancePanel(project, action, installUrl));
     }
-    render(back,
-      heading(project.name, project.repo ? project.repo.name + ' · ' + project.branch + ' · ' + project.sha.slice(0, 8) : '尚未连接仓库 · 可收集需求并判断规划符合度',
-        row(button(iconLabel('refresh-cw', '刷新'), () => update()), button(iconLabel('copy', '复制需求链接'), async () => {
-          await navigator.clipboard.writeText(invite);
-          show('已复制需求链接。');
-        }, 'primary'), el('a', { href: invite, target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '打开用户入口')))),
+    const blocked = project.needs.filter(n => n.blocked).length;
+    render(el('div', { className: 'studio-shell' }, el('aside', { className: 'studio-sidebar' }, back,
+      el('div', { className: 'sidebar-project' }, icon('folder'), el('strong', {}, project.name)), muted('产品工作区'),
       el('nav', { className: 'tabs', 'aria-label': '项目功能' }, tabs.map(([id, symbol, title, count]) =>
         el('button', { type: 'button', 'aria-current': tab === id ? 'page' : undefined, onclick: () => {
           tab = id;
           view();
         } }, icon(symbol), title, count === undefined ? '' : el('span', {}, count)))),
-      el('div', { className: 'panels' }, content));
+      el('div', { className: 'sidebar-status' }, badge(project.repo ? '仓库已关联' : '仓库未关联', project.repo ? 'accepted' : 'review'),
+        muted(project.governance?.status === 'synced' ? '治理记录已同步' : '请在规划与仓库查看治理状态'))), el('section', { className: 'studio-main' },
+      heading(project.name, project.repo ? project.repo.name + ' · ' + project.branch + ' · ' + project.sha.slice(0, 8) : '尚未连接仓库 · 可收集需求并判断规划符合度',
+        row(button(iconLabel('refresh-cw', '刷新'), () => update()), button(iconLabel('copy', '复制需求链接'), async () => {
+          await navigator.clipboard.writeText(invite);
+          show('已复制需求链接。');
+        }, 'primary'), el('a', { href: invite, target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '打开用户入口')))),
+      el('div', { className: 'workspace-summary' }, identity('用户需求', project.needs.length), identity('候选改动', project.candidates.length), identity('PRD 草案', project.drafts.length), identity('需补齐信息', blocked)),
+      blocked > 0 && el('div', { className: 'blocking-banner' }, iconLabel('circle-alert', blocked + ' 条需求缺少使用信息，已暂停后续处理。'), button('查看待补齐需求', () => { needFilter = 'blocked'; tab = 'needs'; view(); })),
+      !project.repo && el('div', { className: 'connection-banner' }, '仓库未关联，代码分析与治理同步已停止。历史记录仍可查看。'),
+      el('div', { className: 'panels' }, content))));
   }
 
   await update();
 }
 
 export async function openManager() {
+  document.body.classList.add('manager-page');
   const session = await api('/session').catch(error => {
     if (error.status === 401) return null;
     throw error;
   });
   if (!session) {
     render(el('section', { className: 'welcome panel' }, el('h1', {}, '从用户原话到可评审的 PRD'),
-      muted('先录入规划，收集和澄清需求。接入仓库后，结合代码现状拆解与合并。'),
+      muted('连接可写代码仓库，让用户需求、产品决策与实现进度保持一致。'),
       el('a', { className: 'primary button', href: studioPath + '/api/auth/login' +
         (currentPath.startsWith('/projects/') ? '?project=' + encodeURIComponent(currentPath.split('/')[2]) : '') }, iconLabel('log-in', '使用 GitHub 登录'))));
     return;
@@ -476,5 +515,5 @@ export async function openManager() {
     location.assign(studioPath + '/');
   })));
   if (currentPath.startsWith('/projects/')) await openProject(currentPath, session.installUrl);
-  else await home();
+  else await home(session.installUrl);
 }
