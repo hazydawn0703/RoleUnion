@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { priorityScore, assessmentSchema, implementationStatus, removeUnreviewedDrafts } from '../apps/server/src/requirements.js';
 import { writeGovernance, governanceFiles } from '../apps/server/src/governance.js';
-import { createGitHub } from '../apps/server/src/github.js';
+import { createGitHub, usableSource } from '../apps/server/src/github.js';
 import { createProjects } from '../apps/server/src/projects.js';
 import { FileStorage } from '../packages/storage/src/fileStorage.js';
 import { randomUUID } from 'node:crypto';
@@ -47,22 +47,69 @@ test('implementation requires current reviewed scope and a release stays distinc
   assert.equal(implementationStatus(project, need), '已上线');
 });
 
-test('governance writes a replacement subtree and never forces concurrent branch updates', async () => {
+test('governance resolves the current default branch and only replaces the project subtree', async () => {
   let trees = [];
   let update;
-  const client = { rest: { git: {
-    getRef: async () => ({ data: { object: { sha: 'head' } } }),
+  let defaultBranch = 'trunk';
+  const refs = [];
+  const repo = { id: 1, name: 'team/repo', branch: 'stale-default' };
+  const client = { rest: { repos: {
+    get: async () => ({ data: { id: 1, default_branch: defaultBranch } }),
+  }, git: {
+    getRef: async input => { refs.push(input.ref); return { data: { object: { sha: 'head' } } }; },
     getCommit: async () => ({ data: { tree: { sha: 'base' } } }),
     createTree: async input => { trees.push(input); return { data: { sha: 'tree' + trees.length } }; },
     createCommit: async input => { assert.deepEqual(input.parents, ['head']); return { data: { sha: 'commit' } }; },
     updateRef: async input => { update = input; },
   } } };
-  assert.equal(await writeGovernance(client, { name: 'team/repo' }, 'main', 'project', [{ path: 'index.json', content: '{}' }]), 'commit');
+  assert.equal(await writeGovernance(client, repo, 'project', [{ path: 'index.json', content: '{}' }]), 'commit');
   assert.equal(trees[0].base_tree, undefined);
-  assert.equal(trees[1].tree[0].path, 'RoleUnion/projects/project');
-  assert.equal(trees[1].tree[0].type, 'tree');
-  assert.equal(update.ref, 'heads/roleunion/governance/project');
+  assert.equal(trees[1].base_tree, 'base');
+  assert.deepEqual(trees[1].tree, [{ path: 'RoleUnion/projects/project', mode: '040000', type: 'tree', sha: 'tree1' }]);
+  assert.equal(update.ref, 'heads/trunk');
   assert.equal(update.force, false);
+  defaultBranch = 'release/stable';
+  await writeGovernance(client, repo, 'project', [{ path: 'index.json', content: '{}' }]);
+  assert.deepEqual(refs, ['heads/trunk', 'heads/release/stable']);
+  assert.equal(update.ref, 'heads/release/stable');
+});
+
+test('default-branch conflicts and protection failures propagate without creating another branch', async () => {
+  const repo = { id: 1, name: 'team/repo' };
+  for (const status of [403, 409, 422]) {
+    let updates = 0;
+    const failure = Object.assign(new Error('Default branch rejected update'), { status });
+    const client = { rest: { repos: { get: async () => ({ data: { id: 1, default_branch: 'main' } }) }, git: {
+      getRef: async input => { assert.equal(input.ref, 'heads/main'); return { data: { object: { sha: 'head' } } }; },
+      getCommit: async () => ({ data: { tree: { sha: 'base' } } }),
+      createTree: async () => ({ data: { sha: 'changed' } }),
+      createCommit: async () => ({ data: { sha: 'commit' } }),
+      updateRef: async input => { updates++; assert.equal(input.force, false); throw failure; },
+    } } };
+    await assert.rejects(writeGovernance(client, repo, 'project', []), error => error === failure);
+    assert.equal(updates, 1);
+  }
+  for (const data of [{ id: 2, default_branch: 'main' }, { id: 1, default_branch: '' }]) {
+    const client = { rest: { repos: { get: async () => ({ data }) } } };
+    await assert.rejects(writeGovernance(client, repo, 'project', []), error => [409, 422].includes(error.status));
+  }
+});
+
+test('unchanged default-branch documents do not create a commit', async () => {
+  const client = { rest: { repos: { get: async () => ({ data: { id: 1, default_branch: 'main' } }) }, git: {
+    getRef: async () => ({ data: { object: { sha: 'head' } } }),
+    getCommit: async () => ({ data: { tree: { sha: 'same-tree' } } }),
+    createTree: async () => ({ data: { sha: 'same-tree' } }),
+  } } };
+  assert.equal(await writeGovernance(client, { id: 1, name: 'team/repo' }, 'project', []), 'head');
+});
+
+test('generated product documents cannot become code-analysis evidence', () => {
+  const file = path => ({ path, type: 'blob', mode: '100644', size: 100 });
+  assert.equal(usableSource(file('RoleUnion/projects/project/prds/draft/versions/v1.md')), false);
+  assert.equal(usableSource(file('RoleUnion/projects/project/plans/plan/plan.md')), false);
+  assert.equal(usableSource(file('src/app.js')), true);
+  assert.equal(usableSource(file('docs/architecture.md')), true);
 });
 
 test('reauthorization during an in-flight failed sync uses the new installation', async () => {

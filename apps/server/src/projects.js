@@ -128,7 +128,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
         let sha;
         let error;
         try {
-          sha = await github.syncGovernance(project.governance.repo, project.branch, project.id, files);
+          sha = await github.syncGovernance(project.governance.repo, project.id, files);
         } catch (failure) {
           error = failure instanceof HttpError ? failure.message : '治理仓同步失败，请重试。';
         }
@@ -352,7 +352,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
       project.branch = input.branch;
       await refresh(project, project.sources);
       const files = governanceFiles(project);
-      const sha = await github.syncGovernance(repo, project.branch, project.id, files);
+      const sha = await github.syncGovernance(repo, project.id, files);
       project.governance = { repo, sha, status: 'synced', at: now(), fingerprint: digest(files), requestId: randomUUID() };
     } finally {
       repositoryWrites.delete(project.id);

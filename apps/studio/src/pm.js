@@ -49,7 +49,7 @@ function repositoryPicker(installUrl) {
   const select = el('select', { name: 'repository', required: true, disabled: true, 'aria-label': '代码仓库' }, el('option', { value: '' }, '先加载已授权仓库'));
   const branch = input('branch', '', { placeholder: 'main' });
   let repos = [];
-  const status = muted('创建前会验证实际写入权限，并初始化治理目录。');
+  const status = muted('创建前会验证默认分支的实际写入权限，并初始化 RoleUnion 文档目录。');
   const load = async () => {
     repos = await api('/repositories');
     select.replaceChildren(el('option', { value: '' }, repos.length ? '请选择代码仓库' : '没有可写仓库'));
@@ -71,7 +71,7 @@ function disconnectControl(project, perform) {
   if (!project.repo) return muted('未关联仓库');
   if (!['owner', 'connector'].includes(project.role)) return muted('请联系项目负责人或仓库管理员解除关联。');
   const name = typeof project.repo === 'string' ? project.repo : project.repo.name;
-  return details('解除仓库关联', muted('解除后停止代码分析和治理同步，保留需求、PRD、评审和仓库历史。GitHub 上的治理分支保留。'),
+  return details('解除仓库关联', muted('解除后停止代码分析和文档同步，保留需求、PRD、评审和仓库历史。GitHub 上已提交的文档保留。'),
     submit('确认解除关联', async data => {
       if (data.get('repository') !== name) throw new Error('输入的仓库名称不匹配。');
       await perform({ repository: name, revision: project.revision });
@@ -108,7 +108,7 @@ async function home(installUrl, selectedId) {
         field('项目名称', input('name', selected?.name, { maxLength: 240, placeholder: '例如：客户服务平台' })), plans.controls));
       render(top, el('div', { className: 'creation-layout' }, el('section', { className: 'creation-main' }, row(button('返回项目列表', () => view())), form),
         el('aside', { className: 'creation-guide' }, el('h2', {}, '准备好再开始'), identity('仓库授权', '账号拥有写权限，GitHub App 获得 Contents 读写权限。'),
-          identity('治理记录', '创建时实际写入专用分支，验证失败不会创建项目。'), identity('产品规划', '用于判断需求方向，后续可随产品演进更新。'))));
+          identity('治理记录', '创建时实际写入仓库默认分支的 RoleUnion 目录，验证失败不会创建项目。'), identity('产品规划', '用于判断需求方向，后续可随产品演进更新。'))));
       return;
     }
     const list = el('div', { className: 'project-list' });
@@ -143,7 +143,7 @@ function repositoryPanel(project, action, installUrl) {
 function governancePanel(project, action, installUrl) {
   const governance = project.governance;
   return block(el('h2', {}, '需求治理仓'),
-    muted('自动同步产品规划、需求和 PRD 到 RoleUnion/projects/' + project.id + '/，正文为 Markdown，证据与评审为 JSON。治理分支：roleunion/governance/' + project.id),
+    muted('产品规划、需求和 PRD 直接写入关联仓库默认分支的 RoleUnion/projects/' + project.id + '/。正文为 Markdown，证据与评审为 JSON。'),
     governance ? row(badge(({ queued: '等待同步', synced: '已同步', failed: '同步失败' })[governance.status]),
       button('重试同步', () => action('sync-governance', {})),
       governance.sha && el('a', { target: '_blank', rel: 'noreferrer', href: 'https://github.com/' + project.repo.name

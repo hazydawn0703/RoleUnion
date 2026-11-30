@@ -1,4 +1,5 @@
 import { requirementView } from './requirements.js';
+import { requireThat } from './http.js';
 
 const json = value => JSON.stringify(value, null, 2) + '\n';
 const sections = { problem: '用户问题', userScenarios: '适用场景', currentBehavior: '当前行为',
@@ -9,6 +10,7 @@ export function governanceFiles(project) {
   const files = [{ path: 'README.md', content: [
     '# ' + project.name + ' · 需求治理',
     '此目录由 RoleUnion 管理。需求、评审和实现记录随 Git 提交保留历史。',
+    '文档直接写入关联仓库的默认分支，路径为 RoleUnion/projects/' + project.id + '/。',
     '评分 = 影响范围等级 × 发生频率等级 × 4（各 1–5 档，最高 100 分）。缺少用户依据时不评分。',
     'plans/<规划版本 ID>/plan.md 保存产品规划，sources.json 保存原始内容和来源。',
     'requirements/<需求 ID>/requirement.md 保存产品需求，record.json 保存依据与处理记录。',
@@ -61,18 +63,14 @@ export function governanceFiles(project) {
   return files.map(file => ({ ...file, content: file.content.replaceAll('\r\n', '\n') }));
 }
 
-export async function writeGovernance(client, repo, branch, projectId, files) {
+export async function writeGovernance(client, repo, projectId, files) {
   const [owner, name] = repo.name.split('/');
   const options = { owner, repo: name, request: { signal: AbortSignal.timeout(30_000) } };
-  const ref = 'heads/roleunion/governance/' + projectId;
-  let head;
-  try {
-    head = (await client.rest.git.getRef({ ...options, ref })).data.object.sha;
-  } catch (error) {
-    if (error.status !== 404) throw error;
-    const base = (await client.rest.repos.getCommit({ ...options, ref: branch })).data.sha;
-    head = (await client.rest.git.createRef({ ...options, ref: 'refs/' + ref, sha: base })).data.object.sha;
-  }
+  const { data } = await client.rest.repos.get(options);
+  requireThat(data.id === repo.id, 409, '仓库身份已变化。');
+  requireThat(data.default_branch, 422, '仓库尚无默认分支，请先在 GitHub 初始化仓库。');
+  const ref = 'heads/' + data.default_branch;
+  const head = (await client.rest.git.getRef({ ...options, ref })).data.object.sha;
   const parent = (await client.rest.git.getCommit({ ...options, commit_sha: head })).data;
   const subtree = (await client.rest.git.createTree({ ...options, tree: files.map(file => ({ ...file, mode: '100644', type: 'blob' })) })).data;
   const tree = (await client.rest.git.createTree({ ...options, base_tree: parent.tree.sha,
