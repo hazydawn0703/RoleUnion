@@ -119,7 +119,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
   const directory = await mkdtemp(join(tmpdir(), 'roleunion-test-'));
   const state = { sha: 'a'.repeat(40), calls: [], blocked: false, policy: repoPolicy };
   const git = {
-    syncGovernance: async (_repo, _branch, _projectId, files) => {
+    syncGovernance: async (_repo, _projectId, files) => {
       if (state.governanceBlocked) throw new HttpError(503, 'Governance write access missing.');
       state.governanceFiles = files;
       return 'c'.repeat(40);
