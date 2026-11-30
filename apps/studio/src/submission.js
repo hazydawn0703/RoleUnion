@@ -101,9 +101,12 @@ async function openSubmission() {
         content.push(block(el('h2', {}, '确认反馈条目'),
           conversation.proposed.map(need => el('div', { className: 'need-summary' },
             el('h3', {}, need.kind === 'bug' ? '缺陷' : '需求'), identity('遇到的问题', need.problem), identity('使用场景', need.context), identity('期望结果', need.outcome),
-            identity('使用的影响范围', need.assessment?.impact.description || '请继续补充影响范围'),
-            identity('使用场景的发生频率', need.assessment?.frequency.description || '请继续补充发生频率'))),
+            identity('使用的影响范围', need.assessment?.impact?.description || '请继续补充影响范围'),
+            identity('使用场景的发生频率', need.assessment?.frequency?.description || '请继续补充发生频率'))),
           row(button(iconLabel('check', '确认并提交'), async () => {
+            if (conversation.proposed.some(need => !need.assessment?.impact?.quote?.trim() || !need.assessment?.frequency?.quote?.trim())) {
+              throw new Error('请先继续对话，补齐影响范围和发生频率。');
+            }
             await api(path + '/conversations/' + id + '/confirm', { proposalId: conversation.proposalId });
             await update();
             show('反馈已提交。');

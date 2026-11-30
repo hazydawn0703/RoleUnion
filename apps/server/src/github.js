@@ -51,7 +51,8 @@ export function createGitHub({ slug, ...config }) {
           const repositories = await user.client.paginate('GET /user/installations/{installation_id}/repositories', {
             installation_id: installation.id,
           });
-          return repositories.filter(repo => repo.permissions?.admin === true).map(repo => ({
+          return repositories.filter(repo => (repo.permissions?.push === true || repo.permissions?.admin === true)
+            && installation.permissions?.contents === 'write').map(repo => ({
             id: repo.id, name: repo.full_name, branch: repo.default_branch, installation: installation.id,
           }));
         }));

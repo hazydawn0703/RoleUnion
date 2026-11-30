@@ -33,7 +33,7 @@ test('cleanup removes affected unreviewed versions and preserves reviewed and un
 });
 
 test('implementation requires current reviewed scope and a release stays distinct from acceptance', () => {
-  const need = { decisions: [{ id: 'fit', planId: 'plan', verdict: 'accepted' }],
+  const need = { assessment: { impact: { level: 'team', description: 'Team', quote: 'Team' }, frequency: { level: 'daily', description: 'Daily', quote: 'Daily' } }, decisions: [{ id: 'fit', planId: 'plan', verdict: 'accepted' }],
     analysis: { sha: 'code', decisionId: 'fit', parts: [{ id: 'part', kind: 'change' }] } };
   const project = { sha: 'code', planId: 'plan', grouping: { part: 'candidate' }, drafts: [{
     versions: [{ id: 'v', context: { sha: 'code', planId: 'plan', parts: [{ id: 'part', candidateId: 'candidate' }] } }],
@@ -96,4 +96,68 @@ test('reauthorization during an in-flight failed sync uses the new installation'
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('incomplete requirements are blocked throughout the pipeline; disconnect preserves evidence and stops writes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'roleunion-gates-'));
+  const storage = new FileStorage(directory);
+  const owner = { id: 'owner' };
+  const repo = { id: 11, name: 'team/original', installation: 1 };
+  const next = { id: 12, name: 'team/next', installation: 1 };
+  let writes = 0;
+  const github = { repositories: async () => [repo, next], syncGovernance: async () => { writes++; return 'commit'; },
+    open: async () => ({ sha: 'code', read: async () => 'Plan', files: async () => ({ paths: [] }) }) };
+  const projects = createProjects({ storage, github, analysis: {} });
+  const projectId = randomUUID(), needId = randomUUID(), partId = randomUUID(), candidateId = randomUUID();
+  const get = () => projects.get(owner, projectId);
+  const act = (command, body) => projects.action(owner, projectId, command, body, randomUUID());
+  const valid = { impact: { level: 'team', description: 'Finance team', quote: 'Finance team' }, frequency: { level: 'daily', description: 'Daily', quote: 'Daily' } };
+  try {
+    await projects.create(owner, { name: 'Project', repository: { repoId: 11, installation: 1, branch: 'main' }, sources: [{ type: 'repository', path: 'plan.md' }] }, projectId);
+    const project = storage.getProject('discovery', projectId);
+    const decision = { id: randomUUID(), planId: project.planId, verdict: 'accepted' };
+    const part = { id: partId, kind: 'change', title: 'Change', references: [{ path: 'src/code.js', start: 1, end: 2, excerpt: 'code' }] };
+    project.needs.push({ id: needId, problem: 'Need', context: 'Context', outcome: 'Outcome', quotes: [], decisions: [decision],
+      analysis: { sha: 'code', decisionId: decision.id, parts: [part] }, work: { status: 'done' } });
+    project.grouping[partId] = candidateId;
+    project.groupingHistory.push({ partId, from: candidateId, to: candidateId });
+    const draftId = randomUUID(), versionId = randomUUID();
+    project.drafts.push({ id: draftId, decisions: [{ versionId, verdict: 'accepted' }], versions: [{ id: versionId, sections: { title: 'Old PRD' },
+      context: { sha: 'code', planId: project.planId, candidateIds: [candidateId], unresolved: [], parts: [{ id: partId, candidateId, needId, part }] } }] });
+    const conversationId = randomUUID();
+    project.conversations.push({ id: conversationId, userId: 'submitter', proposalId: randomUUID(), proposed: [{ kind: 'request', problem: 'Need', context: 'Context', outcome: 'Outcome', quotes: ['Need'] }] });
+    storage.saveProject('discovery', project);
+    assert.equal(get().needs[0].blocked, true);
+    assert.equal(get().candidates.length, 0);
+    assert.equal(get().drafts[0].versions[0].blocked, true);
+    for (const [command, body] of [
+      ['process', { needId }], ['decide-fit', { needId, decisionId: decision.id, verdict: 'accepted', reason: 'Yes' }],
+      ['set-implementation', { needId, revision: get().revision, status: '待开发', reason: 'Yes', release: '' }],
+      ['decide-draft', { draftId, versionId, verdict: 'accepted', reason: 'Yes' }],
+      ['edit-draft', { draftId, versionId, sections: {} }],
+    ]) await assert.rejects(act(command, body), error => error.status === 422);
+    await assert.rejects(act('draft', { candidates: [candidateId] }), error => error.status === 404);
+    await assert.rejects(projects.submit('submitter', projectId, project.invite, conversationId,
+      { proposalId: project.conversations[0].proposalId }, randomUUID()));
+    await assert.rejects(act('complete-assessment', { needId, assessment: valid, source: 'Interview', confirmed: false, revision: get().revision }));
+    await act('complete-assessment', { needId, assessment: valid, source: 'Interview with finance', confirmed: true, revision: get().revision });
+    for (let i = 0; i < 100 && (get().needs[0].work.status === 'queued' || get().governance.status === 'queued'); i++) await delay(10);
+    assert.equal(get().needs[0].blocked, false);
+    assert.equal(get().needs[0].priorityScore, 32);
+    assert.equal(get().drafts[0].versions[0].blocked, true, 'historical snapshot must not be rewritten with later evidence');
+    await act('disconnect-repository', { repository: repo.name, revision: get().revision });
+    const detached = get();
+    assert.equal(detached.repo, null);
+    assert.equal(detached.candidates.length, 0);
+    assert.equal(detached.needs.length, 1);
+    assert.equal(detached.drafts.length, 1);
+    assert.equal(detached.repositoryHistory[0].groupingHistory.length, 1);
+    assert.match(detached.drafts[0].versions[0].context.parts[0].part.references[0].url, /team\/original\/blob\/code/);
+    const stopped = writes;
+    await delay(20);
+    assert.equal(writes, stopped);
+    await act('connect-repository', { repoId: 12, installation: 1, branch: 'main' });
+    assert.equal(get().repo.name, next.name);
+    assert.match(get().drafts[0].versions[0].context.parts[0].part.references[0].url, /team\/original\//);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
