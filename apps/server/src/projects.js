@@ -361,7 +361,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
 
   return {
     resume() {
-      all().filter(project => project.repo?.installation && !project.governance).forEach(save);
+      all().filter(project => project.repo?.installation).forEach(save);
       all().filter(project => project.governance?.status === 'queued').forEach(project => syncGovernance(project.id));
       all().filter(project => project.needs.some(need => need.work?.status === 'queued'))
         .forEach(project => runQueue(project.id));
@@ -465,6 +465,16 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
       return { id: conversationId };
     },
     async action(user, projectId, command, body, key) {
+      if (command === 'delete-project') {
+        const project = accessible(user, projectId, ['owner']);
+        const input = z.object({ name: short, revision: z.int().nonnegative() }).strict().parse(body);
+        requireThat(input.name === project.name, 422, '输入的项目名称不匹配。');
+        requireThat(input.revision === project.revision, 409, '项目已更新，请刷新后重试。');
+        requireThat(!syncing.has(projectId) && !repositoryWrites.has(projectId) && !workers.has(projectId)
+          && !disconnecting.has(projectId), 409, '项目正在处理任务，请稍后再删除。');
+        storage.deleteProject(workspace, projectId);
+        return { id: projectId };
+      }
       const roles = { 'invite-member': ['owner'], 'remove-member': ['owner'],
         'disconnect-repository': ['owner', 'connector'],
         'enable-governance': ['owner', 'connector'],

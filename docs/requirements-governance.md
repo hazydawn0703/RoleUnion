@@ -24,10 +24,32 @@
 
 ## 仓库记录
 
-方案参考 [OpenSpec](https://github.com/Fission-AI/OpenSpec) 将需求规格及改动文件纳入 Git 历史的模式。每个项目在关联代码仓库的 `roleunion/governance/<项目 ID>` 分支下维护 `governance/roleunion/<项目 ID>/`，不会改变代码分析使用的基准分支。
+方案参考 [OpenSpec](https://github.com/Fission-AI/OpenSpec/blob/main/docs/getting-started.md) 将需求规格及改动文件纳入 Git 历史的模式。每个项目在关联代码仓库的 `roleunion/governance/<项目 ID>` 分支下维护 `RoleUnion/projects/<项目 ID>/`，不会改变代码分析使用的基准分支。此分支独立保存治理文档，主分支不会自动出现这些文档。
 
-- `requirements/<需求 ID>.md`：需求、用户给出的影响范围与频率、分数、实现状态与状态历史。
-- `changes/<PRD ID>.json`：保留的 PRD 版本、证据和评审。
-- `index.json`：需求、候选改动和 PRD 对应关系。
+```text
+RoleUnion/projects/<项目 ID>/
+├── README.md
+├── index.json
+├── plans/<规划版本 ID>/
+│   ├── plan.md
+│   └── sources.json
+├── requirements/<需求 ID>/
+│   ├── requirement.md
+│   └── record.json
+└── prds/<PRD ID>/
+    ├── record.json
+    └── versions/<版本 ID>.md
+```
+
+- `plans/`：每次规划内容变化生成新版本，保留所有历史版本。`plan.md` 包含每份来源的完整正文；`sources.json` 保存原始文本、来源类型、仓库路径和固定代码提交。项目内录入与仓库文件两种来源均写入。
+- `requirements/`：Markdown 包含场景、期望结果、用户给出的影响范围与频率、分数、实现状态与状态历史；JSON 包含原话、规划裁定及代码分析证据。
+- `prds/`：每个保留版本都有 Markdown 正文，包含当前行为、目标行为、范围和验收条件。`record.json` 保存完整版本快照、需求和规划引用、代码证据与评审决定。草案、退回、拒绝和采纳都可追溯，未评审且被拆并淘汰的版本从当前目录移除。
+- `index.json`：当前规划版本、各文档相对路径，以及需求、候选改动和 PRD 对应关系。
+
+全部文件为 UTF-8、LF 换行；JSON 使用两空格缩进。目录名使用稳定 ID，项目和文档重命名不会改变路径。同仓库的不同项目按项目 ID 隔离。同步只替换本项目子树，不改动其他项目或业务代码。文档由 Studio 单向生成，请在 Studio 编辑；Git 提交保留每次同步的历史。
+
+## 删除项目
+
+仅项目负责人可在项目列表或「规划与仓库」输入项目名永久删除项目。服务端校验权限、名称和当前版本；代码处理、仓库关联或治理同步进行中时拒绝删除，避免异步任务继续写仓库。删除后规划、访谈、缺陷、需求、PRD、评审和成员记录一起移除，项目及用户提交接口返回 404，重启也不会恢复。GitHub 仓库、治理分支和已提交文档保留，不再自动同步。
 
 新项目必须选择账号可写且 GitHub App 获得 Contents 读写权限的仓库，实际初始化治理分支成功后才保存项目。重新关联使用相同验证。项目列表及仓库设置提供解除关联入口；解绑停止同步、保留需求和评审历史、冻结原仓库证据链接。已有只读连接可以解除，新建和重连不提供只读接入。需求变化自动同步，权限不足或网络失败会明确显示，可重试；重启恢复排队同步。没有写权限时需求仍保存在应用存储，界面不会显示为已同步。治理目录由 RoleUnion 整体生成，人工实现进度应在 Studio 更新。Git 提交保留历史，移除的未评审草案不再出现于当前目录。

@@ -78,6 +78,16 @@ function disconnectControl(project, perform) {
     }, field('输入 ' + name + ' 以确认', input('repository', '', { autocomplete: 'off' }))));
 }
 
+function deleteControl(project, onDeleted) {
+  if (project.role !== 'owner') return null;
+  return details('删除项目', muted('永久删除本项目的规划、访谈、需求、PRD、评审和成员记录，用户提交链接立即失效。仓库和已提交的治理文档保留。此操作不可撤销。'),
+    submit('永久删除项目', async data => {
+      if (data.get('name') !== project.name) throw new Error('输入的项目名称不匹配。');
+      await api('/projects/' + project.id + '/delete-project', { name: data.get('name'), revision: project.revision });
+      await onDeleted();
+    }, field('输入 ' + project.name + ' 以确认', input('name', '', { autocomplete: 'off' }))));
+}
+
 async function home(installUrl, selectedId) {
   const projects = await api('/projects');
   function view(selected, mode = 'list') {
@@ -113,7 +123,7 @@ async function home(installUrl, selectedId) {
           project.sources && button('编辑资料', () => view(project, 'edit'))),
         project.role !== 'invited' && disconnectControl(project, async body => {
           await api('/projects/' + project.id + '/disconnect-repository', body); await home(installUrl);
-        }))) : [block(el('h2', {}, projects.length ? '未找到匹配项目' : '创建你的第一个项目'), muted('先连接可写仓库，让每项产品决策都有可追溯的记录。'))]));
+        }), deleteControl(project, () => home(installUrl)))) : [block(el('h2', {}, projects.length ? '未找到匹配项目' : '创建你的第一个项目'), muted('先连接可写仓库，让每项产品决策都有可追溯的记录。'))]));
     }
     paint();
     render(top, el('div', { className: 'workspace-summary' }, identity('项目', projects.length), identity('待补齐需求', projects.reduce((n,p)=>n+(p.blockedCount || 0),0)), identity('已关联仓库', projects.filter(p=>p.repo).length)),
@@ -133,11 +143,11 @@ function repositoryPanel(project, action, installUrl) {
 function governancePanel(project, action, installUrl) {
   const governance = project.governance;
   return block(el('h2', {}, '需求治理仓'),
-    muted('在关联仓库的 roleunion/governance/' + project.id + ' 分支维护专用治理目录，自动记录需求、PRD 和实现情况。'),
+    muted('自动同步产品规划、需求和 PRD 到 RoleUnion/projects/' + project.id + '/，正文为 Markdown，证据与评审为 JSON。治理分支：roleunion/governance/' + project.id),
     governance ? row(badge(({ queued: '等待同步', synced: '已同步', failed: '同步失败' })[governance.status]),
       button('重试同步', () => action('sync-governance', {})),
       governance.sha && el('a', { target: '_blank', rel: 'noreferrer', href: 'https://github.com/' + project.repo.name
-        + '/tree/' + governance.sha + '/governance/roleunion/' + project.id }, '查看治理记录'))
+        + '/tree/' + governance.sha + '/RoleUnion/projects/' + project.id }, '查看治理记录'))
       : muted('尚未启用。请仓库管理员为 GitHub App 授予此仓库 Contents 读写权限。只读 Deploy key 仍用于代码分析。'),
     governance?.error && el('p', { className: 'error-text' }, governance.error),
     ['owner', 'connector'].includes(project.role) && row(installUrl && el('a', { href: installUrl, target: '_blank', rel: 'noreferrer' }, '配置 GitHub App 授权'),
@@ -470,7 +480,8 @@ async function openProject(path, installUrl) {
         submit(iconLabel('save', '保存规划'), () => action('refresh', { sources: plans.read() }), plans.controls),
         project.repo && button(iconLabel('refresh-cw', '刷新当前仓库与规划'), () => action('refresh', {}))),
         project.role === 'owner' && teamPanel(project, action),
-        project.role === 'owner' && repositoryPanel(project, action, installUrl)];
+        project.role === 'owner' && repositoryPanel(project, action, installUrl),
+        deleteControl(project, () => location.assign(studioPath + '/'))];
       if (project.role === 'editor' && project.repo) content.push(governancePanel(project, action, installUrl));
     }
     const blocked = project.needs.filter(n => n.blocked).length;

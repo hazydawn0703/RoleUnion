@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { priorityScore, assessmentSchema, implementationStatus, removeUnreviewedDrafts } from '../apps/server/src/requirements.js';
-import { writeGovernance } from '../apps/server/src/governance.js';
+import { writeGovernance, governanceFiles } from '../apps/server/src/governance.js';
+import { createGitHub } from '../apps/server/src/github.js';
 import { createProjects } from '../apps/server/src/projects.js';
 import { FileStorage } from '../packages/storage/src/fileStorage.js';
 import { randomUUID } from 'node:crypto';
@@ -58,7 +59,7 @@ test('governance writes a replacement subtree and never forces concurrent branch
   } } };
   assert.equal(await writeGovernance(client, { name: 'team/repo' }, 'main', 'project', [{ path: 'index.json', content: '{}' }]), 'commit');
   assert.equal(trees[0].base_tree, undefined);
-  assert.equal(trees[1].tree[0].path, 'governance/roleunion/project');
+  assert.equal(trees[1].tree[0].path, 'RoleUnion/projects/project');
   assert.equal(trees[1].tree[0].type, 'tree');
   assert.equal(update.ref, 'heads/roleunion/governance/project');
   assert.equal(update.force, false);
@@ -82,7 +83,7 @@ test('reauthorization during an in-flight failed sync uses the new installation'
     },
   };
   storage.saveProject('discovery', { id: projectId, workspace_id: 'discovery', owner: 'owner', name: 'Project',
-    repo, branch: 'main', sha: 'code', revision: 0, operations: {}, needs: [], drafts: [], grouping: {},
+    repo, branch: 'main', sha: 'code', revision: 0, operations: {}, plans: [], needs: [], drafts: [], grouping: {},
     governance: { repo, status: 'failed' } });
   const projects = createProjects({ github, storage });
   try {
@@ -159,5 +160,77 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
     await act('connect-repository', { repoId: 12, installation: 1, branch: 'main' });
     assert.equal(get().repo.name, next.name);
     assert.match(get().drafts[0].versions[0].context.parts[0].part.references[0].url, /team\/original\//);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('repository selection requires both user write access and App contents write permission', async () => {
+  const github = createGitHub({ appId: 1, privateKey: 'not-used', oauth: { clientId: 'test', clientSecret: 'test' } });
+  const installations = [
+    { id: 1, permissions: { contents: 'read' } },
+    { id: 2, permissions: { contents: 'write' } },
+    { id: 3, permissions: {} },
+  ];
+  const repositories = [
+    { id: 1, full_name: 'team/read', permissions: { pull: true } },
+    { id: 2, full_name: 'team/write', default_branch: 'main', permissions: { push: true } },
+    { id: 3, full_name: 'team/admin', default_branch: 'main', permissions: { admin: true } },
+    { id: 4, full_name: 'team/unknown' },
+  ];
+  const user = { client: { paginate: async route => route === 'GET /user/installations' ? installations : repositories } };
+  assert.deepEqual(await github.repositories(user), [
+    { id: 2, name: 'team/write', branch: 'main', installation: 2 },
+    { id: 3, name: 'team/admin', branch: 'main', installation: 2 },
+  ]);
+});
+
+test('governance includes historical planning sources and readable versioned PRDs with resolvable paths', () => {
+  const project = { id: 'project', name: 'Product', repo: { name: 'team/repo' }, sha: 'code', planId: 'new-plan', grouping: {}, needs: [],
+    plans: [
+      { id: 'old-plan', createdAt: 'yesterday', sources: [{ type: 'repository', path: 'docs/plan.txt', sha: 'original-code', text: 'Original plan' }] },
+      { id: 'new-plan', createdAt: 'today', sources: [{ type: 'inline', title: 'Roadmap', text: 'New plan' }] },
+    ], drafts: [{ id: 'draft', decisions: [{ versionId: 'v1', verdict: 'returned' }], versions: [
+      { id: 'v1', sections: { title: 'First draft', acceptance: 'Export totals' }, context: { planId: 'old-plan', sha: 'code', parts: [] } },
+      { id: 'v2', sections: { title: 'Second draft', acceptance: 'Export net totals' }, context: { planId: 'new-plan', sha: 'code', parts: [] } },
+    ] }] };
+  const files = new Map(governanceFiles(project).map(file => [file.path, file.content]));
+  assert.match(files.get('plans/old-plan/plan.md'), /Original plan/);
+  assert.match(files.get('plans/new-plan/plan.md'), /New plan/);
+  assert.equal(JSON.parse(files.get('plans/old-plan/sources.json')).sources[0].sha, 'original-code');
+  assert.match(files.get('prds/draft/versions/v2.md'), /## 验收条件\n\nExport net totals/);
+  assert.equal(JSON.parse(files.get('prds/draft/record.json')).decisions[0].verdict, 'returned');
+  const index = JSON.parse(files.get('index.json'));
+  assert.equal(index.currentPlanId, 'new-plan');
+  for (const plan of index.plans) assert(files.has(plan.path) && files.has(plan.sources));
+  for (const prd of index.prds) for (const version of prd.versions) assert(files.has(version.path));
+  assert.equal(files.size, governanceFiles(project).length);
+});
+
+test('deletion rejects active sync and a pending edit cannot resurrect the deleted project', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'roleunion-delete-'));
+  const storage = new FileStorage(directory);
+  const owner = { id: 'owner' }, projectId = randomUUID();
+  let finishSync, finishOpen;
+  const github = { repositories: async () => [{ id: 1, installation: 1, name: 'team/repo' }],
+    syncGovernance: async () => 'commit', open: async () => ({ sha: 'code' }) };
+  const projects = createProjects({ storage, github });
+  const action = (command, body) => projects.action(owner, projectId, command, body, randomUUID());
+  try {
+    await projects.create(owner, { name: 'Project', sources: [{ type: 'inline', title: 'Plan', text: 'Plan' }],
+      repository: { repoId: 1, installation: 1, branch: 'main' } }, projectId);
+    github.syncGovernance = () => new Promise(resolve => { finishSync = resolve; });
+    await action('sync-governance', {});
+    const confirmation = () => ({ name: 'Project', revision: storage.getProject('discovery', projectId).revision });
+    await assert.rejects(action('delete-project', confirmation()), error => error.status === 409);
+    finishSync('commit');
+    for (let i = 0; i < 100 && storage.getProject('discovery', projectId).governance.status !== 'synced'; i++) await delay(10);
+    github.open = () => new Promise(resolve => { finishOpen = resolve; });
+    const editing = action('refresh', {});
+    await action('delete-project', confirmation());
+    const rejectedEdit = assert.rejects(editing, error => error.status === 404);
+    finishOpen({ sha: 'next-code' });
+    await rejectedEdit;
+    projects.resume();
+    assert.equal(storage.getProject('discovery', projectId), null);
+    assert.deepEqual(projects.list(owner), []);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
