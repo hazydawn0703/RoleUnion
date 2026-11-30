@@ -204,6 +204,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const tech = await login('tech');
     const editor = await login('editor');
     const create = { name: 'Store', repository: { repoId: repo.id, installation: repo.installation, branch: 'main' }, sources: [{ type: 'inline', title: 'Roadmap', text: repoPolicy }] };
+    await api('/projects', { body: create, cookie: other, expected: 403 });
     await api('/projects', { body: { name: 'Missing repository', sources: create.sources }, cookie, expected: 422 });
     const failedKey = randomUUID();
     state.governanceBlocked = true;
@@ -220,6 +221,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(initial.repo.name, repo.name);
     assert.equal(initial.sha, state.sha);
     assert.equal(initial.governance.status, 'synced');
+    assert.match(state.governanceFiles.find(file => file.path === 'plans/' + initial.planId + '/plan.md').content, /finance reconciliation/);
     await api(path, { cookie: other, expected: 404 });
     const invite = '/submit/' + id + '/' + initial.invite;
     await api(invite, { expected: 401 });
@@ -388,7 +390,8 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await when(p => p.governance.status === 'synced');
     const governanceIndex = JSON.parse(state.governanceFiles.find(f => f.path === 'index.json').content);
     assert.equal(governanceIndex.requirements.find(n => n.id === first.id).status, '已上线');
-    assert(state.governanceFiles.some(f => f.path === 'changes/' + draft.id + '.json'));
+    assert(state.governanceFiles.some(f => f.path === 'prds/' + draft.id + '/record.json'));
+    assert(state.governanceFiles.some(f => f.path === 'prds/' + draft.id + '/versions/' + regenerated.versionId + '.md'));
     const outdated = await act('draft', { candidates: [left.id] });
     state.sha = 'b'.repeat(40);
     await act('refresh', {});
@@ -452,6 +455,22 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(saved.bugs[0].problem, 'Export crashes');
     assert(!saved.needs.some(n => n.kind === 'bug'));
     assert.equal((await api(thread, { cookie: author })).outcomes[0].status, 'reported');
+    const deleting = await when(p => p.governance.status === 'synced');
+    const confirmation = { name: deleting.name, revision: deleting.revision };
+    await api(path + '/delete-project', { cookie: await login('editor'), body: confirmation, expected: 403 });
+    await api(path + '/delete-project', { cookie: await login('tech'), body: confirmation, expected: 403 });
+    await api(path + '/delete-project', { cookie: await login('other'), body: confirmation, expected: 404 });
+    await act('delete-project', { ...confirmation, name: 'Wrong name' }, 422);
+    await act('delete-project', { ...confirmation, revision: 0 }, 409);
+    await act('delete-project', confirmation);
+    await api(path, { cookie, expected: 404 });
+    await api(invite, { cookie: author, expected: 404 });
+    await api(thread, { cookie: author, expected: 404 });
+    assert(!(await api('/projects', { cookie })).some(project => project.id === id));
+    await new Promise(resolve => server.close(resolve));
+    await start();
+    cookie = await login('owner');
+    await api(path, { cookie, expected: 404 });
   } finally {
     if (server?.listening) await new Promise(resolve => server.close(resolve));
     await rm(directory, { recursive: true, force: true });

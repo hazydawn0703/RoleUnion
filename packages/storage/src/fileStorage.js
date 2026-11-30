@@ -78,4 +78,8 @@ export class FileStorage {
     this.atomicWrite(this.projectFile(workspace_id, project.id), project);
     return project;
   }
+
+  deleteProject(workspace_id, project_id) {
+    unlinkSync(this.projectFile(workspace_id, project_id));
+  }
 }
