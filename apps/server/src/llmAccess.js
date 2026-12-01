@@ -18,7 +18,7 @@ export function createModel({
         'content-type': 'application/json',
         authorization: 'Bearer ' + apiKey,
       },
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(180_000),
       body: JSON.stringify({
         model: name,
         response_format: { type: 'json_object' },
