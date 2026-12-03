@@ -36,6 +36,12 @@ const draftSections = {
   currentBehavior: 'Order export contains gross totals.', desiredBehavior: 'Include refund lines.',
   scope: 'Finance export', acceptance: 'A refunded order includes the refund amount.', openQuestions: '',
 };
+const refundRequest = 'Finance exports orders monthly and needs refund lines.';
+const refundAnswer = 'For a partially refunded order, the CSV must show the exact refund amount.';
+const refundCriterion = {
+  scenario: 'Export a partially refunded order to CSV.',
+  expectedResult: 'The CSV shows the exact refund amount.',
+};
 const assessment = quote => ({
   impact: { level: 'team', description: 'Finance team', quote },
   frequency: { level: 'monthly', description: 'Every month', quote },
@@ -54,19 +60,32 @@ function fakeModel(state) {
       const contract = JSON.parse(messages[0].content.split('\n').at(-1));
       assert.deepEqual(contract.required, ['memory', 'reply', 'needs']);
       assert.equal(contract.properties.needs.items.properties.quotes.type, 'array');
+      assert(contract.properties.needs.items.required.includes('acceptanceCriteria'));
       assert.deepEqual(Object.keys(data).sort(), ['interfaceLabels', 'memory', 'messages']);
       if (state.calls.includes('investigate-interface')) assert.deepEqual(data.interfaceLabels, ['Export orders']);
       const user = data.messages.at(-1).text;
-      output = user === 'Export is confusing'
-        ? { reply: 'Who uses this export, and for which task?', needs: [] }
-        : { reply: 'Please confirm.', needs: [{ kind: 'request', problem: user, context: 'Monthly reporting', outcome: 'Finish reporting', quotes: [user], assessment: assessment(user) }] };
+      output = user === refundRequest
+        ? { reply: 'What should the CSV show for a partially refunded order?', needs: [] }
+        : { reply: 'Please confirm the request and its acceptance criteria.', needs: [{
+          kind: 'request', problem: user, context: 'Monthly reporting', outcome: 'Finish reporting',
+          acceptanceCriteria: [{ scenario: 'Export orders for monthly reporting.', expectedResult: user }],
+          quotes: [user], assessment: assessment(user),
+        }] };
       output.memory = data.memory || user;
       assert(data.messages.length <= 5);
+      if (user === refundAnswer) {
+        assert.equal(data.memory, refundRequest);
+        Object.assign(output.needs[0], {
+          problem: refundRequest, outcome: refundAnswer, acceptanceCriteria: [refundCriterion],
+          quotes: [refundRequest, refundAnswer], assessment: assessment(refundRequest),
+        });
+      }
       if (user === 'Export crashes and I need refund lines') {
         assert.equal(data.memory, 'Remember the export page');
         assert(data.messages.at(-1).observations.includes('Export orders'));
         output.needs = ['Export crashes', 'I need refund lines'].map((problem, i) => ({
           problem, kind: i ? 'request' : 'bug', context: 'Export orders', outcome: 'Finish export', quotes: [problem], assessment: assessment(problem),
+          acceptanceCriteria: [{ scenario: 'Choose Export orders.', expectedResult: i ? 'The CSV includes refund lines.' : 'The CSV downloads successfully.' }],
         }));
       }
     } else if (task === 'investigate-interface') {
@@ -107,7 +126,12 @@ function fakeModel(state) {
     } else if (task === 'draft') {
       assert(data.parts[0].planning.evidence.length);
       assert(data.unresolved.length);
-      output = draftSections;
+      assert(data.parts.every(part => part.acceptanceCriteria.length));
+      for (const part of data.parts.filter(part => part.problem === refundRequest)) {
+        assert.deepEqual(part.acceptanceCriteria, [refundCriterion]);
+      }
+      const { acceptance, ...sections } = draftSections;
+      output = { ...sections, acceptance: 'Unconfirmed replacement from the model' };
     } else {
       throw new Error('Unexpected model task ' + task);
     }
@@ -265,20 +289,23 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       const { id } = await feedback(invite + '/conversations', { body: { userId: 'password:participant@example.org' }, expected: 201 });
       const thread = invite + '/conversations/' + id;
       if (followup) {
-        await feedback(thread + '/message', { body: { message: 'Export is confusing' } });
-        assert.equal((await feedback(thread)).proposed.length, 0);
-        await feedback(thread + '/confirm', { body: {}, expected: 409 });
+        await feedback(thread + '/message', { body: { message: refundRequest } });
+        const incomplete = await feedback(thread);
+        assert.equal(incomplete.proposed.length, 0);
+        assert.match(incomplete.messages.at(-1).text, /What should the CSV show/);
+        await feedback(thread + '/confirm', { body: { proposalId: incomplete.proposalId }, expected: 409 });
       }
       const key = randomUUID();
       await feedback(thread + '/message', { body: { message: text }, key });
       await feedback(thread + '/message', { body: { message: text }, key });
       const conversation = await feedback(thread);
       assert.equal(conversation.messages.length, followup ? 4 : 2);
+      if (followup) assert.deepEqual(conversation.proposed[0].acceptanceCriteria, [refundCriterion]);
       await feedback(thread + '/confirm', { body: { proposalId: randomUUID() }, expected: 409 });
       const confirmation = { proposalId: conversation.proposalId };
       await feedback(thread + '/confirm', { body: confirmation });
       await feedback(thread + '/confirm', { body: confirmation });
-      assert.equal((await feedback(thread)).outcomes[0].problem, text);
+      assert.equal((await feedback(thread)).outcomes[0].problem, followup ? refundRequest : text);
       return id;
     }
 
@@ -290,7 +317,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       }
       assert.fail('Timed out waiting for pipeline');
     }
-    const a = await submit('Need order refund lines', true);
+    const a = await submit(refundAnswer, true);
     const waiting = await when(p => p.needs[0]?.work.status === 'done');
     assert.equal(waiting.needs[0].decisions[0].verdict, 'accepted');
     assert(waiting.needs[0].analysis);
@@ -346,6 +373,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(unclear.decisions[0].verdict, 'review');
     await act('decide-fit', { needId: unclear.id, decisionId: unclear.decisions[0].id, verdict: 'rejected', reason: 'Requires discovery.' });
     const first = project.needs.find(need => need.conversationId === a);
+    assert.deepEqual(first.acceptanceCriteria, [refundCriterion]);
     assert.equal(first.priorityScore, 16);
     assert.equal(first.implementationStatus, '待评审');
     assert.equal(project.needs.find(need => need.conversationId === rejected).implementationStatus, '已拒绝');
@@ -371,6 +399,12 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       sections: { ...draftSections, scope: 'Refund lines only' } });
     await act('decide-draft', { draftId: draft.id, versionId: edited.versionId, verdict: 'returned', reason: 'Clarify scope.' });
     const regenerated = await act('draft', { draftId: draft.id, candidates: [left.id] });
+    const versions = (await get()).drafts.find(item => item.id === draft.id).versions;
+    for (const version of [versions[0], versions.at(-1)]) {
+      assert.equal(version.sections.acceptance,
+        '### ' + refundRequest + '\n- 场景：' + refundCriterion.scenario + '\n  预期结果：' + refundCriterion.expectedResult +
+        '\n\n### Need net totals for reconciliation\n- 场景：Export orders for monthly reporting.\n  预期结果：Need net totals for reconciliation');
+    }
     await act('decide-draft', { draftId: draft.id, versionId: regenerated.versionId, verdict: 'accepted', reason: 'Ready.' });
     assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '待开发');
     const statusUpdate = { needId: first.id, revision: (await get()).revision, status: '已上线', reason: 'Verified production', release: '' };

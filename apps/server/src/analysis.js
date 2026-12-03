@@ -4,11 +4,15 @@ import { assessmentSchema } from './requirements.js';
 
 const text = z.string().trim().min(1).max(5000);
 const short = text.max(500);
-export const complaint = z.object({ kind: z.enum(['bug', 'request']), problem: short, context: short, outcome: short, quotes: z.array(short).min(1).max(5), assessment: assessmentSchema });
+export const acceptanceCriteria = z.array(z.object({ scenario: short, expectedResult: short })).min(1).max(8);
+export const complaint = z.object({
+  kind: z.enum(['bug', 'request']), problem: short, context: short, outcome: short,
+  acceptanceCriteria, quotes: z.array(short).min(1).max(5), assessment: assessmentSchema,
+});
 const reference = z.object({ path: z.string(), start: z.int().positive(), end: z.int().positive() });
 export const draftSections = z.object({
   title: short, problem: text, userScenarios: text, currentBehavior: text, desiredBehavior: text,
-  scope: text, acceptance: text, openQuestions: z.string().trim().max(5000),
+  scope: text, acceptance: z.string().trim().min(1), openQuestions: z.string().trim().max(5000),
 });
 
 export function createAnalysis(model) {
@@ -24,10 +28,12 @@ export function createAnalysis(model) {
         'When a message contains only screenshots, describe the observations and ask the user to confirm their goal or the unexpected behavior before quoting them.',
         'A request is ready only when the user explains the problem, context, desired outcome, impact scope (who/how many teams or organizations are affected), and occurrence frequency. Explicitly ask for missing scope and frequency, one focused question at a time. Never infer these from the problem. Do not require implementation details or a root cause.',
         'Track each independent goal separately. Keep previously clarified items when asking about another. Present all active items separately for confirmation.',
+        'Each item needs acceptanceCriteria: [{scenario, expectedResult}]. Describe a concrete situation or action and the observable result that proves delivery. Cover the outcomes the user requires, including any relevant limits or exceptions.',
+        'If a criterion would rely on a guess or a vague term like faster, easier or correct, ask one focused question to resolve it. Ask for measurable thresholds only when needed. Never invent targets or business rules. Keep needs empty until every active item has verifiable criteria. Preserve criteria and their evidence in memory, and update them when the user corrects the requirement.',
         'Classify each item: bug = existing behavior fails its established expectation; request = new or changed capability. When ambiguous ask what used to work or was promised. For bugs clarify page, reproduction, actual and expected result.',
         'Update memory as a cumulative case record covering each item, confirmed facts, screenshot observations, corrections, unresolved questions and exact user quotes. Preserve earlier items and replace superseded facts.',
         'Use observed interfaceLabels to ask which page or action the user means. Confirm the location with them before treating it as their context. If no labels match, ask what they see. Never invent repository findings. Describe only the user experience.',
-        'Return {memory, reply, needs: [{kind, problem, context, outcome, quotes, assessment: {impact: {level, description, quote}, frequency: {level, description, quote}}}]}. Quotes must be exact contiguous excerpts from user messages. Return needs: [] while any required fact is missing.',
+        'Return {memory, reply, needs: [{kind, problem, context, outcome, acceptanceCriteria, quotes, assessment: {impact: {level, description, quote}, frequency: {level, description, quote}}}]}. Quotes must be exact contiguous excerpts from user messages and include the basis for the criteria. Return needs: [] while any required fact is missing. When ready, ask the user to confirm the items and their acceptance criteria.',
         'impact.level: individual (one person), team (one team), teams (multiple teams), organization (whole organization), ecosystem (multiple organizations/all users). frequency.level: rare (one-off/less than monthly), monthly, weekly, daily, continuous (multiple times daily/continuous). Preserve user details in description and verbatim evidence in quote. If the level is ambiguous, ask the user. Preserve assessment evidence in memory.',
       ].join(' '), { messages, memory, interfaceLabels }, z.object({ memory: text, reply: text, needs: z.array(complaint) }));
     },
@@ -102,9 +108,9 @@ export function createAnalysis(model) {
     draft(inputs) {
       return model('draft', [
         'Write a decision-ready, bounded product requirements draft using only the supplied candidate changes.',
-        'Keep unresolved facts in openQuestions. Write testable acceptance scenarios. Do not invent capabilities, planning authority or implementation facts.',
-        'Return {title, problem, userScenarios, currentBehavior, desiredBehavior, scope, acceptance, openQuestions} with string values.',
-      ].join(' '), inputs, draftSections);
+        'Use the confirmed acceptance criteria to inform scope and desired behavior. The application copies them into the acceptance section. If a criterion cannot be covered by the selected changes, flag it in openQuestions. Do not invent capabilities, planning authority or implementation facts.',
+        'Return {title, problem, userScenarios, currentBehavior, desiredBehavior, scope, openQuestions} with string values.',
+      ].join(' '), inputs, draftSections.omit({ acceptance: true }));
     },
   };
 }

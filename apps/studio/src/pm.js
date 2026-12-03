@@ -387,7 +387,9 @@ async function openProject(path, installUrl) {
         details('编辑草案', submit(iconLabel('save', '保存新版本'), data => action('edit-draft', {
           draftId: draft.id, versionId: version.id, sections: Object.fromEntries(data),
         }), Object.entries(sections).map(([key, label]) =>
-          field(label, textarea(key, version.sections[key], { required: key !== 'openQuestions', maxLength: key === 'title' ? 500 : 5000 }))))),
+          field(label, textarea(key, version.sections[key], {
+            required: key !== 'openQuestions', maxLength: key === 'acceptance' ? undefined : key === 'title' ? 500 : 5000,
+          }))))),
         el('h2', {}, '评审决策'),
         submit(iconLabel('save', '保存评审决策'), data => action('decide-draft', { draftId: draft.id, versionId: version.id,
           verdict: data.get('verdict'), reason: data.get('reason') }),
