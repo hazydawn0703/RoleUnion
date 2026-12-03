@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { collectCode, draftSections, complaint } from './analysis.js';
+import { collectCode, draftSections, complaint, acceptanceCriteria } from './analysis.js';
 import { requirementView, implementationStatuses, removeUnreviewedDrafts, hasAssessment, requireAssessment, assessmentSchema } from './requirements.js';
 import { HttpError, requireThat } from './http.js';
 import { governanceFiles } from './governance.js';
@@ -63,6 +63,7 @@ function draftContext(project, candidateIds) {
     problem: need.problem,
     context: need.context,
     outcome: need.outcome,
+    acceptanceCriteria: need.acceptanceCriteria,
     assessment: need.assessment,
     priorityScore: requirementView(project, need).priorityScore,
     planning: decisionFor(project, need),
@@ -447,7 +448,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
       await mutate(load, `submitter/${userId}/${key}`, 'submit/' + conversationId, project => {
         const conversation = ownedConversation(project, userId, conversationId);
         if (conversation.items) return {};
-        requireThat(conversation.proposed.length && body.proposalId === conversation.proposalId, 409, '请先确认最新的需求摘要。');
+        requireThat(conversation.proposed.length && body.proposalId === conversation.proposalId, 409, '请先确认最新的需求和交付标准。');
         conversation.items = conversation.proposed.map(proposal => {
           const item = { ...complaint.parse(proposal), id: randomUUID(), conversationId, submittedAt: now() };
           if (item.kind === 'bug') {
@@ -626,13 +627,20 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
             case 'draft': {
               const input = z.object({ candidates: z.array(id).min(1).max(12), draftId: id.optional() }).parse(body);
               const context = draftContext(project, [...new Set(input.candidates)]);
+              const needs = new Map(context.parts.map(part => [part.needId, part]));
+              const acceptance = [...needs.values()].map(({ problem, acceptanceCriteria: criteria }) => {
+                requireThat(acceptanceCriteria.safeParse(criteria).success, 409, '所选改动包含没有已确认交付标准的需求。');
+                return ['### ' + problem, ...criteria.map(({ scenario, expectedResult }) =>
+                  '- 场景：' + scenario + '\n  预期结果：' + expectedResult)].join('\n');
+              }).join('\n\n');
               const draft = input.draftId
                 ? find(project.drafts, input.draftId)
                 : { id: randomUUID(), versions: [], decisions: [] };
               requireThat(draft.decisions.at(-1)?.verdict !== 'accepted', 409, '已采纳的 PRD 可导出，也可以另建草案。');
               const last = draft.versions.at(-1);
-              const sections = await callModel(() => analysis.draft({ ...context,
+              const generated = await callModel(() => analysis.draft({ ...context,
                 prior: last?.sections, decision: draft.decisions.at(-1) }));
+              const sections = { ...generated, acceptance };
               const version = { id: randomUUID(), at: now(), sections, context };
               draft.versions.push(version);
               if (!input.draftId) project.drafts.push(draft);
