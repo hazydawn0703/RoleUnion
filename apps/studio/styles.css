@@ -93,6 +93,9 @@ summary { cursor: pointer; font-weight: 610; color: var(--accent); }
 .error-text { color: var(--error); }
 .welcome { max-width: 630px; margin: 8vh auto 0; padding: 34px; }
 .welcome a { justify-self: start; }
+.welcome button:disabled { cursor: not-allowed; }
+.ssh-key-dialog { width: min(540px, calc(100% - 32px)); padding: 24px; border: 1px solid var(--line); border-radius: 12px; }
+.ssh-key-dialog textarea { font-family: monospace; overflow-wrap: anywhere; }
 .need-summary { display: grid; gap: 8px; border-left: 3px solid #abc9ba; padding-left: 12px; }
 #notice {
   position: fixed; bottom: 20px; right: 20px; max-width: calc(100vw - 40px);

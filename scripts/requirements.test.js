@@ -3,12 +3,15 @@ import test from 'node:test';
 import { priorityScore, assessmentSchema, implementationStatus, removeUnreviewedDrafts } from '../apps/server/src/requirements.js';
 import { writeGovernance, governanceFiles } from '../apps/server/src/governance.js';
 import { createGitHub, usableSource } from '../apps/server/src/github.js';
+import { createGitLabSsh } from '../apps/server/src/gitlab.js';
 import { createProjects } from '../apps/server/src/projects.js';
 import { FileStorage } from '../packages/storage/src/fileStorage.js';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 test('priority is deterministic, bounded and rejects ungrounded or invalid dimensions', () => {
@@ -175,26 +178,26 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
     const conversationId = randomUUID();
     project.conversations.push({ id: conversationId, userId: 'submitter', proposalId: randomUUID(), proposed: [{ kind: 'request', problem: 'Need', context: 'Context', outcome: 'Outcome', quotes: ['Need'] }] });
     storage.saveProject('discovery', project);
-    assert.equal(get().needs[0].blocked, true);
-    assert.equal(get().candidates.length, 0);
-    assert.equal(get().drafts[0].versions[0].blocked, true);
+    assert.equal((await get()).needs[0].blocked, true);
+    assert.equal((await get()).candidates.length, 0);
+    assert.equal((await get()).drafts[0].versions[0].blocked, true);
     for (const [command, body] of [
       ['process', { needId }], ['decide-fit', { needId, decisionId: decision.id, verdict: 'accepted', reason: 'Yes' }],
-      ['set-implementation', { needId, revision: get().revision, status: '待开发', reason: 'Yes', release: '' }],
+      ['set-implementation', { needId, revision: (await get()).revision, status: '待开发', reason: 'Yes', release: '' }],
       ['decide-draft', { draftId, versionId, verdict: 'accepted', reason: 'Yes' }],
       ['edit-draft', { draftId, versionId, sections: {} }],
     ]) await assert.rejects(act(command, body), error => error.status === 422);
     await assert.rejects(act('draft', { candidates: [candidateId] }), error => error.status === 404);
     await assert.rejects(projects.submit('submitter', projectId, project.invite, conversationId,
       { proposalId: project.conversations[0].proposalId }, randomUUID()));
-    await assert.rejects(act('complete-assessment', { needId, assessment: valid, source: 'Interview', confirmed: false, revision: get().revision }));
-    await act('complete-assessment', { needId, assessment: valid, source: 'Interview with finance', confirmed: true, revision: get().revision });
-    for (let i = 0; i < 100 && (get().needs[0].work.status === 'queued' || get().governance.status === 'queued'); i++) await delay(10);
-    assert.equal(get().needs[0].blocked, false);
-    assert.equal(get().needs[0].priorityScore, 32);
-    assert.equal(get().drafts[0].versions[0].blocked, true, 'historical snapshot must not be rewritten with later evidence');
-    await act('disconnect-repository', { repository: repo.name, revision: get().revision });
-    const detached = get();
+    await assert.rejects(act('complete-assessment', { needId, assessment: valid, source: 'Interview', confirmed: false, revision: (await get()).revision }));
+    await act('complete-assessment', { needId, assessment: valid, source: 'Interview with finance', confirmed: true, revision: (await get()).revision });
+    for (let i = 0; i < 100 && ((await get()).needs[0].work.status === 'queued' || (await get()).governance.status === 'queued'); i++) await delay(10);
+    assert.equal((await get()).needs[0].blocked, false);
+    assert.equal((await get()).needs[0].priorityScore, 32);
+    assert.equal((await get()).drafts[0].versions[0].blocked, true, 'historical snapshot must not be rewritten with later evidence');
+    await act('disconnect-repository', { repository: repo.name, revision: (await get()).revision });
+    const detached = (await get());
     assert.equal(detached.repo, null);
     assert.equal(detached.candidates.length, 0);
     assert.equal(detached.needs.length, 1);
@@ -205,9 +208,72 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
     await delay(20);
     assert.equal(writes, stopped);
     await act('connect-repository', { repoId: 12, installation: 1, branch: 'main' });
-    assert.equal(get().repo.name, next.name);
-    assert.match(get().drafts[0].versions[0].context.parts[0].part.references[0].url, /team\/original\//);
+    assert.equal((await get()).repo.name, next.name);
+    assert.match((await get()).drafts[0].versions[0].context.parts[0].part.references[0].url, /team\/original\//);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('GitHub authorization asks the user to select an account', () => {
+  const github = createGitHub({ appId: 1, privateKey: 'not-used', oauth: { clientId: 'test', clientSecret: 'test' } });
+  const callback = 'http://localhost:8787/apps/studio/api/auth/callback';
+  const url = new URL(github.authorizationUrl('oauth-state', callback));
+  assert.equal(url.origin + url.pathname, 'https://github.com/login/oauth/authorize');
+  assert.equal(url.searchParams.get('prompt'), 'select_account');
+  assert.equal(url.searchParams.get('redirect_uri'), callback);
+  assert.equal(url.searchParams.get('state'), 'oauth-state');
+});
+
+test('enterprise GitLab uses personal SSH identities and pushes only the project documents to the default branch', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'roleunion-gitlab-test-'));
+  try {
+    const run = (...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
+    run('init', '--quiet', '--initial-branch=main');
+    await writeFile(join(directory, 'README.md'), '# Product\n');
+    run('add', 'README.md');
+    run('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--quiet', '-m', 'Initial');
+    run('branch', 'planning');
+    run('checkout', '--quiet', 'planning');
+    const origin = join(directory, '.git');
+    run('symbolic-ref', 'HEAD', 'refs/heads/main');
+    run('config', 'receive.denyCurrentBranch', 'ignore');
+    const url = 'ssh://git@gitlab.example.com:2222/team/sub/project.git';
+    const writes = [];
+    const adapter = createGitLabSsh({ dataDir: directory, sshHost: 'gitlab.example.com:2222',
+      webOrigin: 'https://gitlab.example.com', knownHosts: join(directory, 'known_hosts') },
+    (program, args, options, callback) => {
+      if (args.includes(url)) {
+        assert.match(options.env.GIT_SSH_COMMAND, /StrictHostKeyChecking=yes/);
+        if (args[0] === 'push') writes.push(options.env.ROLEUNION_KEY);
+      }
+      return execFile(program, args.map(arg => arg === url
+        ? pathToFileURL(origin).href : arg),
+      { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: 'file' } }, (error, stdout, stderr) => {
+        if (error) console.error('Local Git fixture:', args[0], stderr);
+        callback(error, stdout, stderr);
+      });
+    });
+    assert.throws(() => adapter.repository('git@other.example.com:team/project.git', '42'), { status: 422 });
+    const repository = adapter.repository(url, '42');
+    assert.equal(repository.webUrl, 'https://gitlab.example.com/team/sub/project');
+    const snapshot = await adapter.open(repository, '', undefined, '42');
+    try {
+      assert.equal(snapshot.branch, 'main');
+      assert.deepEqual(await snapshot.files(), { paths: ['README.md'], truncated: false });
+      assert.equal(await snapshot.read('README.md'), '# Product\n');
+    } finally {
+      await snapshot.close();
+    }
+    const id = randomUUID();
+    const sha = await adapter.syncGovernance(repository, id, [{ path: 'index.json', content: '{}\n' }], '72', true);
+    assert.equal(run('rev-parse', 'main'), sha);
+    assert.notEqual(run('rev-parse', 'planning'), sha);
+    assert.equal(run('show', 'main:README.md'), '# Product');
+    assert.equal(run('show', 'main:RoleUnion/projects/' + id + '/index.json'), '{}');
+    assert.equal(await adapter.syncGovernance(repository, id, [{ path: 'index.json', content: '{}\n' }], '72'), sha);
+    assert.deepEqual(writes, [join(directory, 'gitlab-user-keys', '72', 'identity')]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('repository selection requires both user write access and App contents write permission', async () => {
@@ -278,6 +344,6 @@ test('deletion rejects active sync and a pending edit cannot resurrect the delet
     await rejectedEdit;
     projects.resume();
     assert.equal(storage.getProject('discovery', projectId), null);
-    assert.deepEqual(projects.list(owner), []);
+    assert.deepEqual(await projects.list(owner), []);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

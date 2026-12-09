@@ -7,7 +7,7 @@ const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
 export function createAuth({ secret, origin, studioPath, github }) {
   const users = new Map();
   const secure = new URL(origin).protocol === 'https:';
-  const redirectUri = origin + studioPath + '/api/auth/callback';
+  const callback = origin + studioPath + '/api/auth/callback';
   const sign = data => createHmac('sha256', secret).update(data).digest('base64url');
 
   function cookie(name, value, age) {
@@ -36,26 +36,37 @@ export function createAuth({ secret, origin, studioPath, github }) {
     requireUser(request) {
       const session = read(request, 'roleunion_session');
       const user = session && users.get(session.id);
-      requireThat(user && session.expiresAt > Date.now(), 401, '请登录 GitHub。');
+      requireThat(user, 401, '请登录 Studio。');
       return user;
     },
     start(response, returnPath) {
       const state = randomBytes(32).toString('base64url');
       response.writeHead(302, {
-        location: github.authorizationUrl(state, redirectUri),
+        location: github.authorizationUrl(state, callback),
         'set-cookie': issue('roleunion_oauth', { state, returnPath }, 600),
       }).end();
     },
     async finish(request, response, params) {
-      const { state, returnPath } = read(request, 'roleunion_oauth') || {};
-      requireThat(state && state === params.get('state') && params.get('code'), 400, 'GitHub 登录已失效，请重新开始。');
-      const user = await github.signIn(params.get('code'), redirectUri);
+      const flow = read(request, 'roleunion_oauth');
+      requireThat(flow && flow.state === params.get('state'), 400, '登录请求已失效，请重新开始。');
+      const destination = new URL(studioPath + flow.returnPath, origin);
+      const clearFlow = cookie('roleunion_oauth', '', 0);
+      let user;
+      try {
+        requireThat(params.get('code') && !params.has('error'), 400, '登录授权已取消。');
+        user = await github.signIn(params.get('code'), callback);
+      } catch {
+        destination.searchParams.set('loginError', '1');
+        response.writeHead(303, { location: destination.pathname + destination.search, 'set-cookie': clearFlow }).end();
+        return;
+      }
       const id = randomBytes(32).toString('base64url');
       for (const [key, stored] of users) if (stored.expiresAt <= Date.now()) users.delete(key);
+      users.delete(read(request, 'roleunion_session')?.id);
       users.set(id, { ...user, expiresAt: Date.now() + lifetime * 1000 });
       response.writeHead(303, {
-        location: studioPath + returnPath,
-        'set-cookie': [issue('roleunion_session', { id }, lifetime), cookie('roleunion_oauth', '', 0)],
+        location: destination.pathname + destination.search,
+        'set-cookie': [issue('roleunion_session', { id }, lifetime), clearFlow],
       }).end();
     },
     logout(request, response) {

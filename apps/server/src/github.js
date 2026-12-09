@@ -24,7 +24,9 @@ export function createGitHub({ slug, ...config }) {
     },
     installUrl: slug ? 'https://github.com/apps/' + encodeURIComponent(slug) + '/installations/new' : undefined,
     authorizationUrl(state, redirectUri) {
-      return app.oauth.getWebFlowAuthorizationUrl({ state, redirectUrl: redirectUri }).url;
+      const url = new URL(app.oauth.getWebFlowAuthorizationUrl({ state, redirectUrl: redirectUri }).url);
+      url.searchParams.set('prompt', 'select_account');
+      return url.href;
     },
     async signIn(code, redirectUri) {
       const { authentication } = await app.oauth.createToken({ code, redirectUrl: redirectUri });

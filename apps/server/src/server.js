@@ -13,6 +13,7 @@ import { createLoginProviders } from './loginProviders.js';
 import { createEmailAuth } from './emailAuth.js';
 import { createResetMailer } from './mailer.js';
 import { createGitHub } from './github.js';
+import { createGitLabSsh } from './gitlab.js';
 import { createDeployKeys } from './deployKeys.js';
 import { HttpError, json, readJson, requireThat } from './http.js';
 import { createModel } from './llmAccess.js';
@@ -42,11 +43,11 @@ const assets = {
   '/styles.css': ['text/css', new URL('styles.css', studio)],
 };
 
-export function createRoleUnionServer({ origin, github, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
+export function createRoleUnionServer({ origin, github, gitlab, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
   const feedbackAuth = createFeedbackAuth({ origin, studioPath, providers });
   const emailAuth = createEmailAuth({ dataDir: storage.baseDir, secret: sessionSecret, sendResetCode });
   const auth = createAuth({ secret: sessionSecret, origin, studioPath, github });
-  const projects = createProjects({ github, deployKeys, analysis: createAnalysis(model), storage });
+  const projects = createProjects({ github, gitlab, deployKeys, analysis: createAnalysis(model), storage });
   projects.resume();
   const publicPosts = new Map();
   const activeConversations = new Set();
@@ -152,7 +153,8 @@ export function createRoleUnionServer({ origin, github, model, storage, sessionS
       if (method === 'POST' && path === '/api/feedback/logout') return feedbackAuth.logout(request, response);
       if (method === 'GET' && path === '/api/auth/login') {
         const projectId = z.uuid().safeParse(url.searchParams.get('project'));
-        return auth.start(response, projectId.success ? '/projects/' + projectId.data : '/');
+        const next = projectId.success ? '/projects/' + projectId.data : '/';
+        return auth.start(response, next + (gitlab && url.searchParams.has('gitlabSsh') ? '?gitlabSsh=1' : ''));
       }
       if (method === 'GET' && path === '/api/auth/callback') return await auth.finish(request, response, url.searchParams);
       if (method === 'POST' && path === '/api/auth/logout') return auth.logout(request, response);
@@ -175,17 +177,28 @@ export function createRoleUnionServer({ origin, github, model, storage, sessionS
         if (!asset && path.startsWith('/submit/')) {
           response.setHeader('content-security-policy', "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
         }
-        response.writeHead(200, { 'content-type': type + '; charset=utf-8' }).end(readFileSync(file));
+        const content = readFileSync(file);
+        const body = !asset && !path.startsWith('/submit/')
+          ? content.toString('utf8').replace('{{gitlabSshEnabled}}', String(Boolean(gitlab))) : content;
+        response.writeHead(200, { 'content-type': type + '; charset=utf-8' }).end(body);
         return;
       }
 
       if (!path.startsWith('/api/')) throw new HttpError(404, '找不到此页面。');
       const user = auth.requireUser(request);
-      if (method === 'GET' && path === '/api/session') return json(response, 200, { login: user.login, installUrl: github.installUrl });
-      if (method === 'GET' && path === '/api/repositories') return json(response, 200, await github.repositories(user));
-      if (method === 'GET' && path === '/api/projects') return json(response, 200, projects.list(user));
+      if (method === 'GET' && path === '/api/session') {
+        return json(response, 200, { login: user.login, installUrl: github.installUrl });
+      }
+      if (method === 'GET' && path === '/api/repositories') {
+        return json(response, 200, await github.repositories(user));
+      }
+      if (method === 'POST' && path === '/api/gitlab/ssh-key') {
+        requireThat(gitlab, 404, '企业 GitLab SSH 未配置。');
+        return json(response, 200, { publicKey: await gitlab.publicKey(user.id) });
+      }
+      if (method === 'GET' && path === '/api/projects') return json(response, 200, await projects.list(user));
       const match = path.match(projectAction);
-      if (method === 'GET' && match && !match[2]) return json(response, 200, projects.get(user, match[1]));
+      if (method === 'GET' && match && !match[2]) return json(response, 200, await projects.get(user, match[1]));
       if (method === 'POST' && (path === '/api/projects' || match?.[2])) {
         const key = z.uuid().parse(request.headers['idempotency-key']);
         const body = await readJson(request);
@@ -239,7 +252,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     apiKey: env.ROLEUNION_LLM_API_KEY,
   });
   const dataDir = env.ROLEUNION_DATA_DIR || fileURLToPath(new URL('../../../data', import.meta.url));
-  createRoleUnionServer({ origin, github, model, storage: new FileStorage(dataDir), sessionSecret: env.ROLEUNION_SESSION_SECRET,
+  const gitlab = createGitLabSsh({ dataDir, sshHost: env.ROLEUNION_GITLAB_SSH_HOST,
+    webOrigin: env.ROLEUNION_GITLAB_WEB_ORIGIN, knownHosts: env.ROLEUNION_GITLAB_KNOWN_HOSTS });
+  createRoleUnionServer({ origin, github, gitlab, model, storage: new FileStorage(dataDir), sessionSecret: env.ROLEUNION_SESSION_SECRET,
     sendResetCode: createResetMailer(env),
     providers: createLoginProviders({
       feishu: { appId: env.ROLEUNION_FEISHU_APP_ID, appSecret: env.ROLEUNION_FEISHU_APP_SECRET },

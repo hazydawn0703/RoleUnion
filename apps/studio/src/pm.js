@@ -1,4 +1,6 @@
-import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, submit, textarea } from './ui.js';
+import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, root, row, show, studioPath, submit, textarea } from './ui.js';
+
+const gitlabSshEnabled = root.dataset.gitlabSshEnabled === 'true';
 
 const fit = { accepted: '符合规划', rejected: '已拒绝', review: '待产品经理裁定' };
 const prdStatus = { accepted: '已采纳', rejected: '已拒绝', returned: '已退回' };
@@ -14,7 +16,7 @@ function sourceEditor(sources, connected) {
   const list = el('div', { className: 'source-list' });
   function add(source) {
     const type = el('select', { 'aria-label': '规划来源' }, ...[
-      ['repository', 'GitHub 文件'], ['inline', '项目内录入'],
+      ['repository', '仓库内文件'], ['inline', '项目内录入'],
     ].filter(([value]) => connected || value === 'inline')
       .map(([value, label]) => el('option', { value, selected: value === source.type }, label)));
     const inputs = el('div');
@@ -45,23 +47,51 @@ function sourceEditor(sources, connected) {
   };
 }
 
+async function showGitLabPublicKey() {
+  const { publicKey } = await api('/gitlab/ssh-key', {});
+  const value = textarea('ssh-public-key', publicKey, { readOnly: true, required: false, rows: 3 });
+  const dialog = el('dialog', { className: 'ssh-key-dialog', 'aria-label': '企业 GitLab SSH 公钥' },
+    el('h2', {}, '绑定企业 GitLab 账号'),
+    muted('将此公钥添加到你自己的企业 GitLab 账号的 SSH Keys 设置。每位需要访问项目的成员都要绑定自己的公钥。'),
+    field('SSH 公钥', value),
+    row(button('复制公钥', async () => { await navigator.clipboard.writeText(publicKey); show('已复制公钥。'); }),
+      button('关闭', () => dialog.close())));
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function repositoryPicker(installUrl) {
   const select = el('select', { name: 'repository', required: true, disabled: true, 'aria-label': '代码仓库' }, el('option', { value: '' }, '先加载已授权仓库'));
   const branch = input('branch', '', { placeholder: 'main' });
+  const key = repo => repo.id + '/' + repo.installation;
+  const sshUrl = input('ssh-url', '', { placeholder: 'git@gitlab.example.com:group/project.git', maxLength: 240 });
+  const platform = el('select', {}, el('option', { value: 'github' }, 'GitHub'),
+    gitlabSshEnabled && el('option', { value: 'gitlab' }, '企业 GitLab SSH'));
   let repos = [];
   const status = muted('创建前会验证默认分支的实际写入权限，并初始化 RoleUnion 文档目录。');
   const load = async () => {
     repos = await api('/repositories');
     select.replaceChildren(el('option', { value: '' }, repos.length ? '请选择代码仓库' : '没有可写仓库'));
-    repos.forEach(repo => select.append(el('option', { value: repo.id + '/' + repo.installation }, repo.name)));
+    repos.forEach(repo => select.append(el('option', { value: key(repo) }, repo.name)));
     select.disabled = !repos.length;
-    status.textContent = repos.length ? '选择仓库后填写产品规划，验证成功才会创建项目。' : '请授予 GitHub App Contents 读写权限，并确认你的账号拥有仓库写权限，然后重新加载。';
+    status.textContent = repos.length ? '选择仓库后填写产品规划，验证成功才会创建项目。' : '请检查当前账号的仓库写权限，然后重新加载。';
   };
-  select.addEventListener('change', () => { branch.value = repos.find(r => r.id + '/' + r.installation === select.value)?.branch || ''; });
-  return { controls: block(el('h2', {}, '01 · 关联可写仓库'), field('代码仓库', select), field('基准分支', branch), status,
-    row(button(iconLabel('refresh-cw', '加载已授权仓库'), load), installUrl && el('a', { href: installUrl, target: '_blank', rel: 'noreferrer' }, '授权 GitHub App'))),
+  select.addEventListener('change', () => { branch.value = repos.find(repo => key(repo) === select.value)?.branch || ''; });
+  const githubFields = [field('代码仓库', select), status,
+    row(button(iconLabel('refresh-cw', '加载已授权仓库'), load), installUrl && el('a', { href: installUrl, target: '_blank', rel: 'noreferrer' }, '授权 GitHub App'))];
+  const sshFields = [field('仓库 SSH 地址', sshUrl), row(button('查看我的 SSH 公钥', showGitLabPublicKey))];
+  const fields = el('div', {}, githubFields);
+  platform.addEventListener('change', () => {
+    fields.replaceChildren(...(platform.value === 'gitlab' ? sshFields : githubFields));
+    branch.required = platform.value !== 'gitlab';
+    branch.placeholder = platform.value === 'gitlab' ? '留空使用仓库默认分支' : 'main';
+    branch.value = platform.value === 'gitlab' ? '' : repos.find(repo => key(repo) === select.value)?.branch || '';
+  });
+  return { controls: block(el('h2', {}, '01 · 关联可写仓库'), gitlabSshEnabled && field('仓库平台', platform), fields, field('基准分支', branch)),
     read() {
-      const repo = repos.find(r => r.id + '/' + r.installation === select.value);
+      if (platform.value === 'gitlab') return { sshUrl: sshUrl.value.trim(), branch: branch.value };
+      const repo = repos.find(repo => key(repo) === select.value);
       if (!repo) throw new Error('请先选择已获得写权限的代码仓库。');
       return { repoId: repo.id, installation: repo.installation, branch: branch.value };
     } };
@@ -71,7 +101,7 @@ function disconnectControl(project, perform) {
   if (!project.repo) return muted('未关联仓库');
   if (!['owner', 'connector'].includes(project.role)) return muted('请联系项目负责人或仓库管理员解除关联。');
   const name = typeof project.repo === 'string' ? project.repo : project.repo.name;
-  return details('解除仓库关联', muted('解除后停止代码分析和文档同步，保留需求、PRD、评审和仓库历史。GitHub 上已提交的文档保留。'),
+  return details('解除仓库关联', muted('解除后停止代码分析和文档同步，保留需求、PRD、评审、仓库历史和已提交的文档。'),
     submit('确认解除关联', async data => {
       if (data.get('repository') !== name) throw new Error('输入的仓库名称不匹配。');
       await perform({ repository: name, revision: project.revision });
@@ -91,7 +121,8 @@ function deleteControl(project, onDeleted) {
 async function home(installUrl, selectedId) {
   const projects = await api('/projects');
   function view(selected, mode = 'list') {
-    const top = heading('项目工作台', '将用户反馈整理成有依据的产品决策。', button(iconLabel('plus', '创建项目'), () => view(null, 'create'), 'primary'));
+    const top = heading('项目工作台', '将用户反馈整理成有依据的产品决策。',
+      button(iconLabel('plus', '创建项目'), () => view(null, 'create'), 'primary'));
     if (mode === 'create' || mode === 'edit') {
       const editing = mode === 'edit';
       const picker = editing ? null : repositoryPicker(installUrl);
@@ -107,7 +138,7 @@ async function home(installUrl, selectedId) {
       }, picker?.controls, block(el('h2', {}, editing ? '项目资料' : '02 · 定义产品规划'),
         field('项目名称', input('name', selected?.name, { maxLength: 240, placeholder: '例如：客户服务平台' })), plans.controls));
       render(top, el('div', { className: 'creation-layout' }, el('section', { className: 'creation-main' }, row(button('返回项目列表', () => view())), form),
-        el('aside', { className: 'creation-guide' }, el('h2', {}, '准备好再开始'), identity('仓库授权', '账号拥有写权限，GitHub App 获得 Contents 读写权限。'),
+        el('aside', { className: 'creation-guide' }, el('h2', {}, '准备好再开始'), identity('仓库授权', '当前账号需拥有默认分支的写权限。'),
           identity('治理记录', '创建时实际写入仓库默认分支的 RoleUnion 目录，验证失败不会创建项目。'), identity('产品规划', '用于判断需求方向，后续可随产品演进更新。'))));
       return;
     }
@@ -123,7 +154,9 @@ async function home(installUrl, selectedId) {
           project.sources && button('编辑资料', () => view(project, 'edit'))),
         project.role !== 'invited' && disconnectControl(project, async body => {
           await api('/projects/' + project.id + '/disconnect-repository', body); await home(installUrl);
-        }), deleteControl(project, () => home(installUrl)))) : [block(el('h2', {}, projects.length ? '未找到匹配项目' : '创建你的第一个项目'), muted('先连接可写仓库，让每项产品决策都有可追溯的记录。'))]));
+        }), deleteControl(project, () => home(installUrl)))) : [projects.length
+          ? block(el('h2', {}, '未找到匹配项目'))
+          : block(el('h2', {}, '创建你的第一个项目'), muted('先连接可写仓库，让每项产品决策都有可追溯的记录。'))]));
     }
     paint();
     render(top, el('div', { className: 'workspace-summary' }, identity('项目', projects.length), identity('待补齐需求', projects.reduce((n,p)=>n+(p.blockedCount || 0),0)), identity('已关联仓库', projects.filter(p=>p.repo).length)),
@@ -142,16 +175,18 @@ function repositoryPanel(project, action, installUrl) {
 
 function governancePanel(project, action, installUrl) {
   const governance = project.governance;
+  const gitLabRepo = project.repo.type === 'gitlab';
   return block(el('h2', {}, '需求治理仓'),
     muted('产品规划、需求和 PRD 直接写入关联仓库默认分支的 RoleUnion/projects/' + project.id + '/。正文为 Markdown，证据与评审为 JSON。'),
     governance ? row(badge(({ queued: '等待同步', synced: '已同步', failed: '同步失败' })[governance.status]),
       button('重试同步', () => action('sync-governance', {})),
-      governance.sha && el('a', { target: '_blank', rel: 'noreferrer', href: 'https://github.com/' + project.repo.name
+      governance.sha && el('a', { target: '_blank', rel: 'noreferrer', href: repositoryBase(project.repo)
         + '/tree/' + governance.sha + '/RoleUnion/projects/' + project.id }, '查看治理记录'))
       : muted('尚未启用。请仓库管理员为 GitHub App 授予此仓库 Contents 读写权限。只读 Deploy key 仍用于代码分析。'),
     governance?.error && el('p', { className: 'error-text' }, governance.error),
     ['owner', 'connector'].includes(project.role) && row(installUrl && el('a', { href: installUrl, target: '_blank', rel: 'noreferrer' }, '配置 GitHub App 授权'),
-      button('启用治理仓', async () => {
+      button(gitLabRepo ? '用当前 GitLab 账号授权同步' : '启用治理仓', async () => {
+        if (gitLabRepo) return action('enable-governance', {});
         const repos = await api('/repositories');
         const repo = repos.find(repo => repo.name === project.repo.name);
         if (!repo) throw new Error('请先为关联仓库授予 GitHub App Contents 读写权限，并使用具有仓库写权限的账号授权。');
@@ -160,26 +195,32 @@ function governancePanel(project, action, installUrl) {
 }
 
 function teamPanel(project, action) {
-  return block(el('h2', {}, '项目成员'), muted('邀请绑定到指定的 GitHub 账号。对方登录后可在“我的项目”中接受邀请。'),
+  const connector = el('option', { value: 'connector' }, '仓库管理员 · 仅连接仓库');
+  const role = el('select', { name: 'role' }, connector,
+    el('option', { value: 'editor' }, '产品协作者 · 管理规划、查看代码证据与评审 PRD'));
+  return block(el('h2', {}, '项目成员'), muted('受邀人使用 GitHub 登录 Studio。访问企业 GitLab 项目时，还需绑定有仓库读取权限的个人 SSH 公钥。'),
     submit(iconLabel('user-round-plus', '邀请成员'), data => action('invite-member', Object.fromEntries(data)),
-      field('GitHub 用户名', input('login')), field('角色', el('select', { name: 'role' },
-        el('option', { value: 'connector' }, '仓库管理员 · 仅连接仓库'),
-        el('option', { value: 'editor' }, '产品协作者 · 管理规划、查看代码证据与评审 PRD')))),
+      field('GitHub 用户名', input('login')), field('角色', role)),
     ...project.members.map(m => row(el('span', {}, m.login + ' · ' + roles[m.role] + (m.pending ? ' · 待接受' : '')),
       button(m.pending ? iconLabel('undo-2', '撤销邀请') : iconLabel('user-round-minus', '移除成员'), () => action('remove-member', { id: m.id })))),
     button(iconLabel('copy', '复制项目链接'), async () => { await navigator.clipboard.writeText(location.href); show('已复制项目链接。'); }));
 }
 
+function repositoryBase(repo) {
+  const name = repo.name.split('/').map(encodeURIComponent).join('/');
+  return repo.type === 'gitlab' ? repo.webUrl + '/-' : 'https://github.com/' + name;
+}
+
 function codeLink(project, sha, ref) {
   if (ref.url) return ref.url;
-  return 'https://github.com/' + project.repo.name.split('/').map(encodeURIComponent).join('/')
+  return repositoryBase(project.repo)
     + '/blob/' + sha + '/' + ref.path.split('/').map(encodeURIComponent).join('/')
-    + '#L' + ref.start + '-L' + ref.end;
+    + '#L' + ref.start + (project.repo.type === 'gitlab' ? '-' : '-L') + ref.end;
 }
 
 function codeEvidence(project, sha, refs) {
   return refs.map(ref => details(ref.path + ' · ' + ref.start + '–' + ref.end,
-    el('a', { href: codeLink(project, sha, ref), target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '在 GitHub 打开固定版本')),
+    el('a', { href: codeLink(project, sha, ref), target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '打开仓库中的固定版本')),
     el('pre', {}, ref.excerpt)));
 }
 
@@ -516,17 +557,40 @@ export async function openManager() {
     if (error.status === 401) return null;
     throw error;
   });
+  const login = new URLSearchParams();
+  if (currentPath.startsWith('/projects/')) login.set('project', currentPath.split('/')[2]);
+  const loginUrl = params => studioPath + '/api/auth/login' + (params.size ? '?' + params : '');
+  const githubLoginUrl = loginUrl(login);
+  const query = new URLSearchParams(location.search);
+  if (query.has('loginError')) show('登录授权未完成，请重试。', true);
   if (!session) {
+    login.set('gitlabSsh', '1');
+    const gitlabEntry = gitlabSshEnabled
+      ? el('a', { className: 'button', href: loginUrl(login) }, iconLabel('key-round', '企业 GitLab SSH'))
+      : el('button', { type: 'button', disabled: true }, iconLabel('key-round', '企业 GitLab SSH（未启用）'));
     render(el('section', { className: 'welcome panel' }, el('h1', {}, '从用户原话到可评审的 PRD'),
       muted('连接可写代码仓库，让用户需求、产品决策与实现进度保持一致。'),
-      el('a', { className: 'primary button', href: studioPath + '/api/auth/login' +
-        (currentPath.startsWith('/projects/') ? '?project=' + encodeURIComponent(currentPath.split('/')[2]) : '') }, iconLabel('log-in', '使用 GitHub 登录'))));
+      row(el('a', { className: 'primary button', href: githubLoginUrl }, iconLabel('log-in', '使用 GitHub 登录')), gitlabEntry),
+      gitlabSshEnabled && muted('使用 GitHub 登录 Studio，再绑定企业 GitLab 的个人 SSH 公钥。')));
     return;
   }
-  document.querySelector('#session').replaceChildren(row(el('span', {}, session.login), button(iconLabel('log-out', '退出'), async () => {
-    await api('/auth/logout', {});
-    location.assign(studioPath + '/');
-  })));
+  document.querySelector('#session').replaceChildren(row(
+    el('span', {}, session.login),
+    el('a', { className: 'button', href: githubLoginUrl }, '切换 GitHub 账号'),
+    gitlabSshEnabled && button('企业 GitLab SSH', showGitLabPublicKey),
+    button(iconLabel('log-out', '退出'), async () => {
+      await api('/auth/logout', {});
+      location.assign(studioPath + '/');
+    })));
+  if (gitlabSshEnabled && query.has('gitlabSsh') && !query.has('loginError')) {
+    try {
+      await showGitLabPublicKey();
+      query.delete('gitlabSsh');
+      history.replaceState(history.state, '', location.pathname + (query.size ? '?' + query : '') + location.hash);
+    } catch (error) {
+      show(error.message, true);
+    }
+  }
   if (currentPath.startsWith('/projects/')) await openProject(currentPath, session.installUrl);
   else await home(session.installUrl);
 }

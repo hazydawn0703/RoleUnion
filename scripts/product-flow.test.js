@@ -161,6 +161,34 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       };
     },
   };
+  const gitlabSha = 'f'.repeat(40);
+  const gitlabAddress = 'git@gitlab.example.com:team/group/project.git';
+  const gitlabWrites = [];
+  const readable = new Set(['owner', 'editor']);
+  const writable = new Set();
+  const gitlab = {
+    publicKey: async account => 'ssh-ed25519 public-key-for-' + account,
+    repository(address, accountId) {
+      assert.equal(address, gitlabAddress);
+      return { type: 'gitlab', id: address, remote: address, name: 'team/group/project',
+        webUrl: 'https://gitlab.example.com/team/group/project', accountId };
+    },
+    async assertRead(_repo, account) {
+      if (!readable.has(account)) throw new HttpError(403, 'No SSH read access');
+    },
+    async assertWrite(_repo, account) {
+      if (!writable.has(account)) throw new HttpError(403, 'No SSH write access');
+    },
+    async open(repository, _branch, _sha, account) {
+      await this.assertRead(repository, account);
+      return { sha: gitlabSha, branch: 'main', read: async () => repoPolicy };
+    },
+    async syncGovernance(repository, id, files, account, initialize) {
+      await this.assertWrite(repository, account);
+      gitlabWrites.push({ id, files, account, initialize });
+      return 'e'.repeat(40);
+    },
+  };
 
   let server;
   let address;
@@ -175,7 +203,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     },
   };
   async function start() {
-    server = createRoleUnionServer({ origin, github: git, deployKeys, model: fakeModel(state), storage: new FileStorage(directory),
+    server = createRoleUnionServer({ origin, github: git, gitlab, deployKeys, model: fakeModel(state), storage: new FileStorage(directory),
       sessionSecret: 'a strong test secret of sufficient length' });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -326,6 +354,35 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await act('connect-repository', connect, 409);
     await act('invite-member', { login: 'tech', role: 'connector' });
     await act('invite-member', { login: 'editor', role: 'editor' });
+    assert.match(await (await request('/')).text(), /data-gitlab-ssh-enabled="true"/);
+    assert.doesNotMatch(await (await request('/login')).text(), /GitLab|GitHub/);
+    await api('/gitlab/ssh-key', { body: {}, expected: 401 });
+    assert.notEqual((await api('/gitlab/ssh-key', { cookie, body: {} })).publicKey,
+      (await api('/gitlab/ssh-key', { cookie: editor, body: {} })).publicKey);
+    const gitlabCreate = { name: 'GitLab project', repository: { sshUrl: gitlabAddress, branch: 'main' },
+      sources: [{ type: 'repository', path: 'README.md' }] };
+    await api('/projects', { cookie, body: gitlabCreate, expected: 403 });
+    assert.deepEqual(gitlabWrites, []);
+    writable.add('owner');
+    const { id: gitlabId } = await api('/projects', { cookie, body: gitlabCreate });
+    const gitlabPath = '/projects/' + gitlabId;
+    await login('owner', '/api/auth/login?gitlabSsh=1&project=' + gitlabId, gitlabPath + '?gitlabSsh=1');
+    assert.equal(gitlabWrites[0].account, 'owner');
+    assert.equal(gitlabWrites[0].initialize, true);
+    const gitlabView = await api(gitlabPath, { cookie });
+    assert.equal(gitlabView.repo.webUrl, 'https://gitlab.example.com/team/group/project');
+    assert.equal(gitlabView.sha, gitlabSha);
+    assert.equal(gitlabView.plans[0].sources[0].text, repoPolicy);
+    await api(gitlabPath + '/invite-member', { cookie, body: { login: 'editor', role: 'editor' } });
+    await api(gitlabPath + '/accept-invite', { cookie: editor, body: {} });
+    assert.equal((await api(gitlabPath, { cookie: editor })).role, 'editor');
+    await api(gitlabPath + '/sync-governance', { cookie: editor, body: {}, expected: 403 });
+    writable.add('editor');
+    await api(gitlabPath + '/sync-governance', { cookie: editor, body: {} });
+    assert.equal(gitlabWrites.at(-1).account, 'editor');
+    readable.delete('editor');
+    await api(gitlabPath, { cookie: editor, expected: 403 });
+    assert(!(await api('/projects', { cookie: editor })).some(project => project.id === gitlabId));
     const memberAction = (cookie, command, body, expected) => api(path + '/' + command, { cookie, body, expected });
     assert.equal((await api(path, { cookie: tech })).offeredRole, 'connector');
     await memberAction(tech, 'connect-repository', connect, 403);
