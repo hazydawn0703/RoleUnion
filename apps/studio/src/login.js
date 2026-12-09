@@ -4,6 +4,8 @@ const form = document.querySelector('#email-form');
 const status = document.querySelector('#status');
 const title = document.querySelector('#login-title');
 const subtitle = document.querySelector('#login-subtitle');
+const emailTitle = title.textContent;
+const emailSubtitle = subtitle.textContent;
 const main = document.querySelector('main');
 const studioLogin = main.dataset.loginMode === 'studio';
 const providers = document.querySelector('.provider-logins');
@@ -71,9 +73,9 @@ function signedIn() {
 
 function render(focus = true) {
   clearInterval(countdown);
-  const titles = { email: '登录或创建账号', login: '欢迎回来', register: '创建密码',
+  const titles = { email: emailTitle, login: '欢迎回来', register: '创建密码',
     recover: '重置密码', code: '查看你的邮箱', reset: '设置新密码', success: '登录成功' };
-  const subtitles = { email: studioLogin ? '输入邮箱地址，登录 Studio。' : '输入邮箱地址，继续与小鲸对话。', login: '输入密码以继续。',
+  const subtitles = { email: emailSubtitle, login: '输入密码以继续。',
     register: '为你的账号设置密码，至少 8 位。', recover: '我们会向你的邮箱发送验证码。',
     code: '输入邮件中的 6 位验证码，10 分钟内有效。', reset: '输入并确认新密码，至少 8 位。',
     success: '请打开项目反馈链接，开始与小鲸对话。' };

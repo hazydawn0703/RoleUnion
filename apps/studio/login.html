@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>用户登录 · RoleUnion</title>
+  <title>{{loginTitle}} · RoleUnion</title>
   <link rel="icon" href="/apps/studio/favicon.ico">
   <link rel="stylesheet" href="/apps/studio/lucide.css">
   <link rel="stylesheet" href="/apps/studio/styles.css">
@@ -15,7 +15,7 @@
   <main class="workspace login-layout" data-return-path="{{returnPath}}" data-login-mode="{{loginMode}}">
     <div class="login-stage" aria-hidden="true"><div class="portrait"></div></div>
     <div class="login-controls">
-      <h1 id="login-title">登录或创建账号</h1>
+      <h1 id="login-title">{{loginTitle}}</h1>
       <p id="login-subtitle">{{loginSubtitle}}</p>
       <form id="email-form" aria-label="邮箱登录" method="post">
         <label>邮箱地址<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
@@ -23,6 +23,7 @@
       </form>
       <div class="provider-logins actions">{{providerLinks}}</div>
       <p id="status" role="status" aria-live="polite">{{loginStatus}}</p>
+      {{policyLinks}}
     </div>
   </main>
 </body>

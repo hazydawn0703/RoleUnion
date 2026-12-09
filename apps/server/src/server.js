@@ -62,9 +62,12 @@ export function createRoleUnionServer({ origin, github, gitlab, google, model, s
 
   function loginPage(response, { next, providerLinks, loginStatus, studioLogin = false }) {
     const html = readFileSync(new URL('login.html', studio), 'utf8')
+      .replaceAll('{{loginTitle}}', studioLogin ? '登录 Studio' : '登录反馈入口')
       .replace('{{returnPath}}', next ? studioPath + next : '')
       .replace('{{loginMode}}', studioLogin ? 'studio' : 'feedback')
-      .replace('{{loginSubtitle}}', studioLogin ? '输入邮箱地址，登录 Studio。' : '输入邮箱地址，继续与小鲸对话。')
+      .replace('{{loginSubtitle}}', studioLogin ? '输入邮箱地址，登录或创建 Studio 账号。' : '输入邮箱地址，登录或创建反馈账号。')
+      .replace('{{policyLinks}}', origin === 'https://roleunion.com'
+        ? '<nav aria-label="政策"><a href="/site/privacy.html">隐私政策</a> · <a href="/site/terms.html">服务条款</a></nav>' : '')
       .replace('{{providerLinks}}', providerLinks)
       .replace('{{loginStatus}}', loginStatus);
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
@@ -133,7 +136,7 @@ export function createRoleUnionServer({ origin, github, gitlab, google, model, s
           const [, provider, action] = providerRoute;
           requireThat(providers[provider], 404, '该登录方式尚未启用。');
           if (action === 'start') {
-            limit(request);
+            limit(request, 'feedback-login');
             return feedbackAuth.start(request, response, provider, next);
           }
           return await feedbackAuth.finish(request, response, provider, url.searchParams);
@@ -158,9 +161,9 @@ export function createRoleUnionServer({ origin, github, gitlab, google, model, s
       }
       const emailRoute = /^\/api\/(email|auth\/email)\/(lookup|login|register|reset-request|reset-verify|reset-password)$/.exec(path);
       if (method === 'POST' && emailRoute) {
-        limit(request, 'login');
-        const input = await readJson(request, 4096);
         const studioLogin = emailRoute[1] === 'auth/email';
+        limit(request, studioLogin ? 'studio-login' : 'feedback-login');
+        const input = await readJson(request, 4096);
         const passwords = studioLogin ? studioEmailAuth : emailAuth;
         const action = emailRoute[2];
         if (action === 'lookup') return json(response, 200, await passwords.lookup(input));

@@ -160,3 +160,55 @@ test('HTTP reset requires verification, revokes all owner sessions and preserves
   assert.equal((await post('login', credentials)).status, 401);
   assert.equal((await access(cookie(await post('login', changed)))).status, 200);
 });
+
+test('Studio and feedback isolate same-email credentials, sessions, reset and login limits', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'roleunion-account-boundary-'));
+  const origin = 'http://localhost:8787';
+  const mail = [];
+  const storage = new FileStorage(directory);
+  const id = randomUUID(), invite = randomUUID();
+  storage.saveProject('studio', { id, invite, name: 'Account boundary', workspace_id: 'studio', conversations: [], needs: [], operations: {}, revision: 0 });
+  const server = createRoleUnionServer({ origin, storage, sessionSecret: secret,
+    sendResetCode: async (to, code) => mail.push({ to, code }) });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(directory, { recursive: true, force: true }); });
+  const base = 'http://127.0.0.1:' + server.address().port + '/apps/studio/api';
+  const post = (root, action, data) => fetch(base + root + '/' + action, {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(data),
+  });
+  const cookie = response => response.headers.getSetCookie()[0].split(';')[0];
+  const access = (path, session) => fetch(base + path, { headers: { cookie: session } });
+  const studio = '/auth/email';
+  const feedback = '/email';
+  const feedbackPath = '/submit/' + id + '/' + invite;
+  const studioCredentials = { ...credentials, password: 'studio-password', confirmPassword: 'studio-password' };
+  const feedbackCookie = cookie(await post(feedback, 'register', credentials));
+  assert.deepEqual(await (await post(studio, 'lookup', { email })).json(), { registered: false });
+  const studioCookie = cookie(await post(studio, 'register', studioCredentials));
+  assert.match(studioCookie, /^roleunion_session=/);
+  assert.match(feedbackCookie, /^roleunion_feedback=/);
+  assert.equal((await post(studio, 'login', credentials)).status, 401);
+  assert.equal((await post(feedback, 'login', studioCredentials)).status, 401);
+  assert.equal((await access('/session', feedbackCookie)).status, 401);
+  assert.equal((await access(feedbackPath, studioCookie)).status, 401);
+  const bothCookies = studioCookie + '; ' + feedbackCookie;
+  assert.equal((await access('/session', bothCookies)).status, 200);
+  assert.equal((await access(feedbackPath, bothCookies)).status, 200);
+
+  assert.equal((await post(feedback, 'reset-request', { email })).status, 200);
+  assert.equal((await post(studio, 'reset-verify', { email, code: mail[0].code })).status, 400);
+  const { token } = await (await post(feedback, 'reset-verify', { email, code: mail[0].code })).json();
+  const changed = { email, password: 'feedback-replacement', confirmPassword: 'feedback-replacement', token };
+  assert.equal((await post(studio, 'reset-password', changed)).status, 400);
+  assert.equal((await post(feedback, 'reset-password', changed)).status, 200);
+  assert.equal((await access('/session', bothCookies)).status, 200);
+  assert.equal((await access(feedbackPath, bothCookies)).status, 401);
+
+  let status = 200;
+  for (let count = 0; count <= 40 && status === 200; count++) {
+    status = (await post(feedback, 'lookup', { email })).status;
+  }
+  assert.equal(status, 429);
+  assert.equal((await post(studio, 'lookup', { email })).status, 200);
+});
