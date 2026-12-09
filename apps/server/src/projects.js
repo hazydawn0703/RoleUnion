@@ -4,10 +4,11 @@ import { collectCode, draftSections, complaint, acceptanceCriteria } from './ana
 import { requirementView, implementationStatuses, removeUnreviewedDrafts, hasAssessment, requireAssessment, assessmentSchema } from './requirements.js';
 import { HttpError, requireThat } from './http.js';
 import { governanceFiles } from './governance.js';
+import { studioAccountId } from './studioAccounts.js';
 
 import { messageInput } from './screenshots.js';
 
-const workspace = 'discovery';
+const workspace = 'studio';
 const id = z.uuid();
 const short = z.string().trim().min(1).max(240);
 const multiline = z.string().trim().min(1).max(24_000);
@@ -18,8 +19,8 @@ const sourceSchema = z.discriminatedUnion('type', [
 const sourcesSchema = z.array(sourceSchema).min(1).max(5);
 const now = () => new Date().toISOString();
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const gitLabRepositories = project => [...new Map([project.repo, ...(project.repositoryHistory || []).map(entry => entry.repo)]
-  .filter(repo => repo?.type === 'gitlab').map(repo => [repo.id, repo])).values()];
+const authorizedRepositories = project => [...new Map([project.repo, ...(project.repositoryHistory || []).map(entry => entry.repo)]
+  .filter(repo => repo?.type === 'gitlab' || repo?.type === 'github').map(repo => [repo.type + ':' + repo.id, repo])).values()];
 
 function find(items, id, message = '找不到这条记录。') {
   const item = items.find(item => item.id === id);
@@ -91,20 +92,19 @@ function publicConversation(conversation, project) {
   };
 }
 
-export function createProjects({ github, gitlab, deployKeys, analysis, storage }) {
+export function createProjects({ github, gitlab, deployKeys, analysis, storage, accounts }) {
   const all = () => storage.listProjects(workspace);
   const syncing = new Set();
   const disconnecting = new Set();
   const repositoryWrites = new Set();
   const save = (project, actorId) => {
-    if (!project.governance && project.repo?.installation) project.governance = { repo: project.repo, status: 'queued' };
     if (project.governance) {
       const fingerprint = digest(governanceFiles(project));
       if (fingerprint !== project.governance.fingerprint) {
         project.governance.fingerprint = fingerprint;
         project.governance.status = 'queued';
         project.governance.requestId = randomUUID();
-        if (project.repo.type === 'gitlab') project.governance.actorId = actorId ?? project.repo.accountId;
+        project.governance.actorId = actorId ?? project.repo.accountId;
       }
     }
     storage.saveProject(workspace, project);
@@ -160,10 +160,11 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
     return project;
   }
   async function checkRepositoryAccess(project, user) {
-    const repositories = gitLabRepositories(project);
-    if (!repositories.length) return;
-    requireThat(gitlab, 403, '企业 GitLab SSH 未配置。');
-    await Promise.all(repositories.map(repo => gitlab.assertRead(repo, user.id)));
+    await Promise.all(authorizedRepositories(project).map(repo => {
+      const platform = repo.type === 'gitlab' ? gitlab : github;
+      requireThat(platform, 403, '仓库平台未配置。');
+      return platform.assertRead(repo, user.id);
+    }));
   }
   function invited(projectId, invite) {
     const project = read(projectId);
@@ -226,7 +227,8 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       return gitlab.open(project.repo, project.branch, pinnedSha, accountId);
     }
     const reader = project.repo.type === 'deploy-key' ? deployKeys : github;
-    return reader.open(project.repo, project.branch, pinnedSha);
+    requireThat(reader, 403, '仓库平台未配置。');
+    return reader.open(project.repo, project.branch, pinnedSha, accountId);
   }
   async function refresh(project, sources, accountId) {
     requireThat(project.repo || sources.every(source => source.type === 'inline'), 422, '连接仓库后可选择仓库内的规划文件。');
@@ -315,9 +317,10 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
           const queued = project.needs.find(need => need.work?.status === 'queued');
           if (!queued) return;
           try {
-            if (project.repo?.type === 'gitlab') {
-              requireThat(gitlab, 403, 'GitLab 仓库授权尚未启用。');
-              await gitlab.assertRead(project.repo, queued.work.accountId ?? project.repo.accountId);
+            if (['gitlab', 'github'].includes(project.repo?.type)) {
+              const platform = project.repo.type === 'gitlab' ? gitlab : github;
+              requireThat(platform, 403, '仓库平台未配置。');
+              await platform.assertRead(project.repo, queued.work.accountId ?? project.repo.accountId);
             }
             if (!decisionFor(project, queued)) {
               await mutate(() => read(projectId), queued.work.id + '/' + project.planId, 'classify/' + queued.id, async current => {
@@ -368,9 +371,10 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       const ssh = 'sshUrl' in input;
       const platform = ssh ? gitlab : github;
       requireThat(platform, 403, '仓库平台未配置。');
-      const repo = ssh ? gitlab.repository(input.sshUrl, user.id)
+      const selected = ssh ? gitlab.repository(input.sshUrl, user.id)
         : (await github.repositories(user)).find(r => r.id === input.repoId && r.installation === input.installation);
-      requireThat(repo, 403, '请选择当前账号有写权限的仓库。');
+      requireThat(selected, 403, '请选择当前账号有写权限的仓库。');
+      const repo = ssh ? selected : { ...selected, type: 'github', accountId: user.id };
       project.repo = repo;
       project.branch = input.branch;
       await refresh(project, project.sources, user.id);
@@ -385,7 +389,6 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
 
   return {
     resume() {
-      all().filter(project => project.repo?.installation).forEach(project => save(project));
       all().filter(project => project.governance?.status === 'queued').forEach(project => syncGovernance(project.id));
       all().filter(project => project.needs.some(need => need.work?.status === 'queued'))
         .forEach(project => runQueue(project.id));
@@ -518,14 +521,15 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         'accept-invite': ['invited', 'editor', 'connector'], 'connect-repository': ['owner', 'connector'] };
       const load = () => {
         const project = accessible(user, projectId, Object.hasOwn(roles, command) ? roles[command] : ['owner', 'editor']);
-        requireThat(digest(gitLabRepositories(project)) === digest(gitLabRepositories(requested)), 409, '仓库关联已更新，请重试。');
+        requireThat(digest(authorizedRepositories(project)) === digest(authorizedRepositories(requested)), 409, '仓库关联已更新，请重试。');
         return project;
       };
       const current = load();
       const actorId = user.id;
-      if (current.repo?.type === 'gitlab'
+      if (['gitlab', 'github'].includes(current.repo?.type)
         && !['invite-member', 'remove-member', 'accept-invite', 'disconnect-repository'].includes(command)) {
-        await gitlab.assertWrite(current.repo, user.id);
+        const platform = current.repo.type === 'gitlab' ? gitlab : github;
+        await platform.assertWrite(current.repo, user.id);
       }
       const disconnect = command === 'disconnect-repository';
       if (disconnect) {
@@ -587,12 +591,14 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               const repos = await github.repositories(user);
               const repo = repos.find(r => r.id === input.repoId && r.installation === input.installation && r.name === project.repo.name);
               requireThat(repo, 403, '请选择关联代码仓库的 GitHub App 授权。');
-              project.governance = { repo, status: 'queued' };
+              const authorization = { ...repo, type: 'github', accountId: user.id };
+              if (project.repo.type === 'github') project.repo = authorization;
+              project.governance = { repo: authorization, status: 'queued', requestId: randomUUID(), actorId };
               return {};
             }
             case 'sync-governance':
               requireThat(project.governance, 422, '请先由仓库管理员启用治理仓。');
-              if (project.repo.type === 'gitlab') project.governance.actorId = actorId;
+              project.governance.actorId = actorId;
               project.governance.status = 'queued';
               project.governance.requestId = randomUUID();
               return {};
@@ -608,8 +614,9 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               return {};
             }
             case 'invite-member': {
-              const input = z.object({ login: short.regex(/^[a-zA-Z0-9_-]{1,100}$/), role: z.enum(['editor', 'connector']) }).parse(body);
-              const account = await github.account(user, input.login);
+              const input = z.object({ accountId: short.regex(studioAccountId), role: z.enum(['editor', 'connector']) }).parse(body);
+              const account = await accounts.find(input.accountId);
+              requireThat(account, 422, '找不到该 Studio 账号。');
               project.members ??= [];
               requireThat(account.id !== project.owner && !project.members.some(m => m.id === account.id), 409, '该账号已经在成员或邀请列表中。');
               project.members.push({ ...account, role: input.role, pending: true });

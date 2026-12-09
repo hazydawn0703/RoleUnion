@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { FileStorage } from '../packages/storage/src/fileStorage.js';
+import { createStudioAccounts } from '../apps/server/src/studioAccounts.js';
 import { createRoleUnionServer } from '../apps/server/src/server.js';
 import { createLoginProviders } from '../apps/server/src/loginProviders.js';
 import { createModel } from '../apps/server/src/llmAccess.js';
@@ -142,16 +143,22 @@ function fakeModel(state) {
 test('GitHub project, conversation clarification, planning gate, code evidence, grouping and PRD decisions', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'roleunion-test-'));
   const state = { sha: 'a'.repeat(40), calls: [], blocked: false, policy: repoPolicy };
+  const accountId = name => createStudioAccounts(directory).id('google', name);
+  const grants = new Map();
+  const google = { authorizationUrl: state => 'https://accounts.google.com/?state=' + state,
+    identify: async id => ({ id, login: id + '@example.test' }) };
   const git = {
+    assertRead: async () => {}, assertWrite: async () => {},
+    connect: (id, grant) => grants.set(id, grant), disconnect: id => grants.delete(id),
+    connection: id => grants.get(id)?.login,
     syncGovernance: async (_repo, _projectId, files) => {
       if (state.governanceBlocked) throw new HttpError(503, 'Governance write access missing.');
       state.governanceFiles = files;
       return 'c'.repeat(40);
     },
     authorizationUrl: token => 'https://github.com/login/oauth/authorize?state=' + token,
-    signIn: async login => ({ id: login, login }),
-    account: async (_user, login) => ({ id: login, login }),
-    repositories: async user => ['tech', 'owner', 'editor'].includes(user.id) ? [repo] : [],
+    identify: async login => ({ login }),
+    repositories: async user => ['tech', 'owner', 'editor'].includes(grants.get(user.id)?.login) ? [repo] : [],
     open: async (_repo, _branch, pinned) => {
       if (state.blocked) throw new HttpError(503, 'GitHub access revoked.');
       return {
@@ -164,7 +171,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
   const gitlabSha = 'f'.repeat(40);
   const gitlabAddress = 'git@gitlab.example.com:team/group/project.git';
   const gitlabWrites = [];
-  const readable = new Set(['owner', 'editor']);
+  const readable = new Set(['owner', 'editor'].map(accountId));
   const writable = new Set();
   const gitlab = {
     publicKey: async account => 'ssh-ed25519 public-key-for-' + account,
@@ -203,7 +210,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     },
   };
   async function start() {
-    server = createRoleUnionServer({ origin, github: git, gitlab, deployKeys, model: fakeModel(state), storage: new FileStorage(directory),
+    server = createRoleUnionServer({ origin, github: git, gitlab, google, deployKeys, model: fakeModel(state), storage: new FileStorage(directory),
       sessionSecret: 'a strong test secret of sufficient length' });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -212,14 +219,22 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
   function request(path, options) {
     return fetch(address + studio + path, { redirect: 'manual', ...options });
   }
-  async function login(code, loginPath = '/api/auth/login', returnPath = '/') {
-    const response = await request(loginPath);
+  async function authorize(code, route, callback, returnPath, session = '') {
+    const response = await request(route, { headers: { cookie: session } });
+    assert.equal(response.status, 302);
     const state = new URL(response.headers.get('location')).searchParams.get('state');
     const oauthCookie = response.headers.get('set-cookie').split(';')[0];
-    const result = await request('/api/auth/callback?state=' + state + '&code=' + code, { headers: { cookie: oauthCookie } });
+    const result = await request(callback + '?state=' + state + '&code=' + code,
+      { headers: { cookie: [session, oauthCookie].filter(Boolean).join('; ') } });
     assert.equal(result.status, 303);
     assert.equal(result.headers.get('location'), studio + returnPath);
-    return result.headers.getSetCookie()[0].split(';')[0];
+    return result.headers.getSetCookie().find(item => item.startsWith('roleunion_session='))?.split(';')[0];
+  }
+
+  async function login(code) {
+    const cookie = await authorize(code, '/api/auth/google/login', '/api/auth/google/callback', '/');
+    await authorize(code, '/api/repositories/github/connect', '/api/auth/callback', '/', cookie);
+    return cookie;
   }
 
   function passwordRequest(email, password, action = 'login') {
@@ -251,7 +266,26 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await request('/.env')).status, 404);
     assert.equal((await fetch(address + '/api/auth/login')).status, 404);
     await api('/projects', { expected: 401 });
+    const passwordStart = await request('/api/auth/email/register', { method: 'POST',
+      headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ email: 'owner@example.test',
+        password: 'a-valid-password', confirmPassword: 'a-valid-password' }) });
+    assert.equal(passwordStart.status, 200);
+    const passwordCookie = passwordStart.headers.getSetCookie()[0].split(';')[0];
+    await api('/repositories/github/connect', { expected: 401 });
+    const googleOnly = await authorize('owner', '/api/auth/google/login', '/api/auth/google/callback', '/');
+    assert.deepEqual(await api('/session', { cookie: googleOnly }),
+      { id: accountId('owner'), login: 'owner@example.test', githubEnabled: true, githubLogin: null });
+    const passwordAccount = await api('/session', { cookie: passwordCookie });
+    assert.equal(passwordAccount.login, 'owner@example.test');
+    assert.notEqual(passwordAccount.id, accountId('owner'));
+    await authorize('github-only', '/api/repositories/github/connect', '/api/auth/callback', '/', passwordCookie);
+    const linked = await api('/session', { cookie: passwordCookie });
+    assert.equal(linked.id, passwordAccount.id);
+    assert.equal(linked.githubLogin, 'github-only');
+    assert.deepEqual(await api('/repositories', { cookie: googleOnly }), []);
     let cookie = await login('owner');
+    assert.equal((await api('/session', { cookie })).id, accountId('owner'));
+    assert.equal((await api('/session', { cookie })).githubLogin, 'owner');
     const other = await login('other');
     const tech = await login('tech');
     const editor = await login('editor');
@@ -352,8 +386,8 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert(state.calls.includes('select-files'));
     const connect = { repoId: repo.id, installation: repo.installation, branch: 'main' };
     await act('connect-repository', connect, 409);
-    await act('invite-member', { login: 'tech', role: 'connector' });
-    await act('invite-member', { login: 'editor', role: 'editor' });
+    await act('invite-member', { accountId: accountId('tech'), role: 'connector' });
+    await act('invite-member', { accountId: accountId('editor'), role: 'editor' });
     assert.match(await (await request('/')).text(), /data-gitlab-ssh-enabled="true"/);
     assert.doesNotMatch(await (await request('/login')).text(), /GitLab|GitHub/);
     await api('/gitlab/ssh-key', { body: {}, expected: 401 });
@@ -363,24 +397,24 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       sources: [{ type: 'repository', path: 'README.md' }] };
     await api('/projects', { cookie, body: gitlabCreate, expected: 403 });
     assert.deepEqual(gitlabWrites, []);
-    writable.add('owner');
+    writable.add(accountId('owner'));
     const { id: gitlabId } = await api('/projects', { cookie, body: gitlabCreate });
     const gitlabPath = '/projects/' + gitlabId;
-    await login('owner', '/api/auth/login?gitlabSsh=1&project=' + gitlabId, gitlabPath + '?gitlabSsh=1');
-    assert.equal(gitlabWrites[0].account, 'owner');
+    await authorize('owner', '/api/auth/google/login?project=' + gitlabId, '/api/auth/google/callback', gitlabPath);
+    assert.equal(gitlabWrites[0].account, accountId('owner'));
     assert.equal(gitlabWrites[0].initialize, true);
     const gitlabView = await api(gitlabPath, { cookie });
     assert.equal(gitlabView.repo.webUrl, 'https://gitlab.example.com/team/group/project');
     assert.equal(gitlabView.sha, gitlabSha);
     assert.equal(gitlabView.plans[0].sources[0].text, repoPolicy);
-    await api(gitlabPath + '/invite-member', { cookie, body: { login: 'editor', role: 'editor' } });
+    await api(gitlabPath + '/invite-member', { cookie, body: { accountId: accountId('editor'), role: 'editor' } });
     await api(gitlabPath + '/accept-invite', { cookie: editor, body: {} });
     assert.equal((await api(gitlabPath, { cookie: editor })).role, 'editor');
     await api(gitlabPath + '/sync-governance', { cookie: editor, body: {}, expected: 403 });
-    writable.add('editor');
+    writable.add(accountId('editor'));
     await api(gitlabPath + '/sync-governance', { cookie: editor, body: {} });
-    assert.equal(gitlabWrites.at(-1).account, 'editor');
-    readable.delete('editor');
+    assert.equal(gitlabWrites.at(-1).account, accountId('editor'));
+    readable.delete(accountId('editor'));
     await api(gitlabPath, { cookie: editor, expected: 403 });
     assert(!(await api('/projects', { cookie: editor })).some(project => project.id === gitlabId));
     const memberAction = (cookie, command, body, expected) => api(path + '/' + command, { cookie, body, expected });
@@ -398,7 +432,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await get()).name, 'Finance');
     assert.equal((await get()).sources[0].title, 'Finance priorities');
     await memberAction(editor, 'edit-project', edit, 409);
-    await memberAction(editor, 'invite-member', { login: 'other', role: 'editor' }, 403);
+    await memberAction(editor, 'invite-member', { accountId: accountId('other'), role: 'editor' }, 403);
     await memberAction(editor, 'connect-repository', connect, 403);
     await memberAction(tech, 'connect-repository', { ...connect, repoId: 999 }, 409);
     await memberAction(tech, 'connect-repository', connect, 409);
@@ -418,7 +452,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await api('/projects/' + second.id, { cookie: editor })).repo, null);
     state.governanceBlocked = false;
     await secondAction('connect-repository', connect);
-    await act('remove-member', { id: 'tech' });
+    await act('remove-member', { id: accountId('tech') });
     await api(path, { cookie: tech, expected: 404 });
     await submit('Need net totals for reconciliation');
     const rejected = await submit('Need customer quote export');
@@ -471,7 +505,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await act('set-implementation', { ...statusUpdate, release: 'https://example.com/releases/1' });
     assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '已上线');
     await when(p => p.governance.status === 'synced');
-    await act('invite-member', { login: 'tech', role: 'connector' });
+    await act('invite-member', { accountId: accountId('tech'), role: 'connector' });
     await memberAction(tech, 'accept-invite', {});
     state.governanceBlocked = true;
     await memberAction(tech, 'enable-governance', connect);
@@ -574,7 +608,7 @@ test('Feishu and WeCom sign in to the original feedback project with isolated id
   const id = randomUUID();
   const inviteId = randomUUID();
   const project = '/submit/' + id + '/' + inviteId;
-  storage.saveProject('discovery', { id, workspace_id: 'discovery', name: 'Store', invite: inviteId,
+  storage.saveProject('studio', { id, workspace_id: 'studio', name: 'Store', invite: inviteId,
     conversations: [], needs: [], operations: {}, revision: 0 });
 
   const config = { feishu: { appId: 'cli-test', appSecret: 'feishu-secret' },

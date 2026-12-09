@@ -12,11 +12,11 @@
 </head>
 <body class="submission-page">
   <header class="site-header"><span class="brand"><img src="/apps/studio/brand-mark.png" alt="" width="28" height="28">RoleUnion</span></header>
-  <main class="workspace login-layout" data-return-path="{{returnPath}}">
+  <main class="workspace login-layout" data-return-path="{{returnPath}}" data-login-mode="{{loginMode}}">
     <div class="login-stage" aria-hidden="true"><div class="portrait"></div></div>
     <div class="login-controls">
       <h1 id="login-title">登录或创建账号</h1>
-      <p id="login-subtitle">输入邮箱地址，继续与小鲸对话。</p>
+      <p id="login-subtitle">{{loginSubtitle}}</p>
       <form id="email-form" aria-label="邮箱登录" method="post">
         <label>邮箱地址<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
         <button class="primary" type="submit">继续<i class="ui-icon icon-arrow-right" aria-hidden="true"></i></button>

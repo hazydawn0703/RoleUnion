@@ -15,10 +15,10 @@ const resetInput = credentials.extend({ confirmPassword: z.string(), token: z.st
   .refine(matchingPasswords, mismatch);
 const derive = promisify(scrypt);
 const hashPassword = (password, salt) => derive(password, salt, 64, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 });
-const userFor = email => ({ id: 'password:' + email, login: email });
 
-export function createEmailAuth({ dataDir, secret, sendResetCode, now = Date.now }) {
-  const dir = join(dataDir, 'feedback-accounts');
+export function createEmailAuth({ dataDir, studio = false, secret, sendResetCode, now = Date.now }) {
+  const dir = join(dataDir, studio ? 'studio-passwords' : 'feedback-accounts');
+  const userFor = (email, account) => ({ id: studio ? account.id : 'password:' + email, login: email });
   const pending = new Map();
   const pathFor = email => join(dir, createHash('sha256').update(email).digest('hex') + '.json');
   const digest = (email, value) => createHmac('sha256', secret).update(email + '\n' + value).digest('hex');
@@ -66,8 +66,10 @@ export function createEmailAuth({ dataDir, secret, sendResetCode, now = Date.now
       const { email, password } = newPassword.parse(input);
       return locked(email, async () => {
         requireThat(!await read(email), 409, '邮箱已注册，请返回登录。');
-        await save(email, await passwordRecord(password), true);
-        return userFor(email);
+        const account = await passwordRecord(password);
+        if (studio) account.id = randomUUID();
+        await save(email, account, true);
+        return userFor(email, account);
       });
     },
     async login(input) {
@@ -84,7 +86,7 @@ export function createEmailAuth({ dataDir, secret, sendResetCode, now = Date.now
           throw new HttpError(401, '邮箱或密码不正确。');
         }
         if (account.loginFailures) { delete account.loginFailures; await save(email, account); }
-        return userFor(email);
+        return userFor(email, account);
       });
     },
     async requestReset(input) {
@@ -139,7 +141,7 @@ export function createEmailAuth({ dataDir, secret, sendResetCode, now = Date.now
         delete account.loginFailures;
         delete recovery.tokenHash;
         await save(email, account);
-        return userFor(email);
+        return userFor(email, account);
       });
     },
   };

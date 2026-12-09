@@ -10,12 +10,28 @@ export const usableSource = file => file.type === 'blob' && ['100644', '100755']
 
 export function createGitHub({ slug, ...config }) {
   const app = new App(config);
+  const grants = new Map();
+  function clientFor(accountId) {
+    const grant = grants.get(accountId);
+    requireThat(grant && grant.expiresAt > Date.now(), 403, '请先连接你的 GitHub 仓库账号。');
+    return grant.client;
+  }
+  async function metadata(repo, accountId) {
+    const client = clientFor(accountId);
+    const [owner, name] = repo.name.split('/');
+    try {
+      const { data } = await client.rest.repos.get({ owner, repo: name, request: { signal: AbortSignal.timeout(20_000) } });
+      requireThat(data.id === repo.id, 403, 'GitHub 仓库身份已变化。');
+      return data;
+    } catch (error) {
+      if ([401, 403, 404].includes(error.status)) throw new HttpError(403, '当前 GitHub 账号无权访问仓库，请重新授权。');
+      throw accessError();
+    }
+  }
   return {
-    async syncGovernance(repo, projectId, files) {
+    async syncGovernance(repo, projectId, files, accountId = repo.accountId) {
+      const client = clientFor(accountId);
       try {
-        const authentication = await app.octokit.auth({ type: 'installation', installationId: repo.installation,
-          repositoryIds: [repo.id], permissions: { contents: 'write' } });
-        const client = new Octokit({ auth: authentication.token });
         return await writeGovernance(client, repo, projectId, files);
       } catch (error) {
         if (error instanceof HttpError) throw error;
@@ -28,27 +44,31 @@ export function createGitHub({ slug, ...config }) {
       url.searchParams.set('prompt', 'select_account');
       return url.href;
     },
-    async signIn(code, redirectUri) {
+    async identify(code, redirectUri) {
       const { authentication } = await app.oauth.createToken({ code, redirectUrl: redirectUri });
       const client = new Octokit({ auth: authentication.token });
       const { data: user } = await client.rest.users.getAuthenticated();
-      return { id: String(user.id), login: user.login, client };
+      return { login: user.login, client, expiresAt: authentication.expiresAt ? Date.parse(authentication.expiresAt) : Infinity };
     },
-    async account(user, login) {
-      try {
-        const { data } = await user.client.rest.users.getByUsername({ username: login });
-        requireThat(data.type === 'User', 422, '请选择个人 GitHub 账号。');
-        return { id: String(data.id), login: data.login };
-      } catch (error) {
-        if (error instanceof HttpError) throw error;
-        throw new HttpError(error.status === 404 ? 422 : 502, '无法确认该 GitHub 用户，请检查用户名或稍后重试。');
-      }
+    connect(accountId, grant) { grants.set(accountId, grant); },
+    disconnect(accountId) { grants.delete(accountId); },
+    connection(accountId) {
+      const grant = grants.get(accountId);
+      return grant?.expiresAt > Date.now() ? grant.login : null;
+    },
+    async assertRead(repo, accountId) {
+      await metadata(repo, accountId);
+    },
+    async assertWrite(repo, accountId) {
+      const { permissions } = await metadata(repo, accountId);
+      requireThat(permissions?.push || permissions?.admin, 403, '当前 GitHub 账号没有仓库写权限。');
     },
     async repositories(user) {
+      const client = clientFor(user.id);
       try {
-        const installations = await user.client.paginate('GET /user/installations');
+        const installations = await client.paginate('GET /user/installations');
         const lists = await Promise.all(installations.map(async installation => {
-          const repositories = await user.client.paginate('GET /user/installations/{installation_id}/repositories', {
+          const repositories = await client.paginate('GET /user/installations/{installation_id}/repositories', {
             installation_id: installation.id,
           });
           return repositories.filter(repo => (repo.permissions?.push === true || repo.permissions?.admin === true)
@@ -61,13 +81,9 @@ export function createGitHub({ slug, ...config }) {
         throw new HttpError(502, '无法列出已授权的仓库，请重新登录或重试。');
       }
     },
-    async open(repo, branch, pinnedSha) {
+    async open(repo, branch, pinnedSha, accountId = repo.accountId) {
+      const client = clientFor(accountId);
       try {
-        const authentication = await app.octokit.auth({
-          type: 'installation', installationId: repo.installation,
-          repositoryIds: [repo.id], permissions: { contents: 'read' },
-        });
-        const client = new Octokit({ auth: authentication.token });
         const [owner, name] = repo.name.split('/');
         const options = { owner, repo: name };
         const metadata = await client.rest.repos.get({ ...options, request: { signal: AbortSignal.timeout(20_000) } });

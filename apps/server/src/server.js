@@ -13,6 +13,8 @@ import { createLoginProviders } from './loginProviders.js';
 import { createEmailAuth } from './emailAuth.js';
 import { createResetMailer } from './mailer.js';
 import { createGitHub } from './github.js';
+import { createGoogle } from './google.js';
+import { createStudioAccounts } from './studioAccounts.js';
 import { createGitLabSsh } from './gitlab.js';
 import { createDeployKeys } from './deployKeys.js';
 import { HttpError, json, readJson, requireThat } from './http.js';
@@ -43,14 +45,30 @@ const assets = {
   '/styles.css': ['text/css', new URL('styles.css', studio)],
 };
 
-export function createRoleUnionServer({ origin, github, gitlab, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
+export function createRoleUnionServer({ origin, github, gitlab, google, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
   const feedbackAuth = createFeedbackAuth({ origin, studioPath, providers });
   const emailAuth = createEmailAuth({ dataDir: storage.baseDir, secret: sessionSecret, sendResetCode });
-  const auth = createAuth({ secret: sessionSecret, origin, studioPath, github });
-  const projects = createProjects({ github, gitlab, deployKeys, analysis: createAnalysis(model), storage });
+  const studioEmailAuth = createEmailAuth({ dataDir: storage.baseDir, studio: true, secret: sessionSecret, sendResetCode });
+  const accounts = createStudioAccounts(storage.baseDir);
+  const auth = createAuth({ secret: sessionSecret, origin, studioPath, github, google, accounts });
+  const projects = createProjects({ github, gitlab, deployKeys, analysis: createAnalysis(model), storage, accounts });
   projects.resume();
   const publicPosts = new Map();
   const activeConversations = new Set();
+  function studioReturn(params) {
+    const projectId = z.uuid().safeParse(params.get('project'));
+    return projectId.success ? '/projects/' + projectId.data : '/';
+  }
+
+  function loginPage(response, { next, providerLinks, loginStatus, studioLogin = false }) {
+    const html = readFileSync(new URL('login.html', studio), 'utf8')
+      .replace('{{returnPath}}', next ? studioPath + next : '')
+      .replace('{{loginMode}}', studioLogin ? 'studio' : 'feedback')
+      .replace('{{loginSubtitle}}', studioLogin ? '输入邮箱地址，登录 Studio。' : '输入邮箱地址，继续与小鲸对话。')
+      .replace('{{providerLinks}}', providerLinks)
+      .replace('{{loginStatus}}', loginStatus);
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
+  }
 
   function limit(request, operation = 'submit') {
     const time = Date.now();
@@ -125,38 +143,52 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
           return '<a class="button" href="' + studioPath + '/api/feedback/' + key + '/start?next='
             + encodeURIComponent(next) + '"><i class="ui-icon icon-log-in" aria-hidden="true"></i>' + label + '登录</a>';
         }).join('');
-        const html = readFileSync(new URL('login.html', studio), 'utf8')
-          .replace('{{returnPath}}', next ? studioPath + next : '')
-          .replace('{{providerLinks}}', providerLinks)
-          .replace('{{loginStatus}}', url.searchParams.has('error') ? '授权未完成，请重新登录。'
-            : feedbackAuth.current(request) ? '已登录。请打开项目反馈链接，或选择其他账号。' : '');
-        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
-        return;
+        return loginPage(response, { next, providerLinks,
+          loginStatus: url.searchParams.has('error') ? '授权未完成，请重新登录。'
+            : feedbackAuth.current(request) ? '已登录。请打开项目反馈链接，或选择其他账号。' : '' });
       }
-      const emailRoute = /^\/api\/email\/(lookup|login|register|reset-request|reset-verify|reset-password)$/.exec(path);
+      if (method === 'GET' && path === '/sign-in') {
+        const next = studioReturn(url.searchParams);
+        const query = next === '/' ? '' : '?project=' + next.split('/')[2];
+        const providerLinks = google
+          ? '<a class="button" href="' + studioPath + '/api/auth/google/login' + query + '">使用 Google 登录</a>'
+          : '<button type="button" disabled>Google 登录（未启用）</button>';
+        return loginPage(response, { next, providerLinks, studioLogin: true,
+          loginStatus: url.searchParams.has('loginError') ? '登录授权未完成，请重试。' : '' });
+      }
+      const emailRoute = /^\/api\/(email|auth\/email)\/(lookup|login|register|reset-request|reset-verify|reset-password)$/.exec(path);
       if (method === 'POST' && emailRoute) {
         limit(request, 'login');
         const input = await readJson(request, 4096);
-        const action = emailRoute[1];
-        if (action === 'lookup') return json(response, 200, await emailAuth.lookup(input));
-        if (action === 'reset-request') return json(response, 200, await emailAuth.requestReset(input));
-        if (action === 'reset-verify') return json(response, 200, await emailAuth.verifyReset(input));
+        const studioLogin = emailRoute[1] === 'auth/email';
+        const passwords = studioLogin ? studioEmailAuth : emailAuth;
+        const action = emailRoute[2];
+        if (action === 'lookup') return json(response, 200, await passwords.lookup(input));
+        if (action === 'reset-request') return json(response, 200, await passwords.requestReset(input));
+        if (action === 'reset-verify') return json(response, 200, await passwords.verifyReset(input));
         if (action === 'reset-password') {
-          const user = await emailAuth.resetPassword(input);
-          feedbackAuth.revoke(user.id);
+          const user = await passwords.resetPassword(input);
+          if (studioLogin) {
+            const id = accounts.id('email', user.id);
+            auth.revoke(id);
+            github?.disconnect(id);
+          } else feedbackAuth.revoke(user.id);
           return json(response, 200, {});
         }
-        const user = await emailAuth[action](input);
-        feedbackAuth.establish(request, response, user);
+        const user = await passwords[action](input);
+        if (studioLogin) auth.establish(request, response, await accounts.establish('email', user));
+        else feedbackAuth.establish(request, response, user);
         return json(response, 200, {});
       }
       if (method === 'POST' && path === '/api/feedback/logout') return feedbackAuth.logout(request, response);
-      if (method === 'GET' && path === '/api/auth/login') {
-        const projectId = z.uuid().safeParse(url.searchParams.get('project'));
-        const next = projectId.success ? '/projects/' + projectId.data : '/';
-        return auth.start(response, next + (gitlab && url.searchParams.has('gitlabSsh') ? '?gitlabSsh=1' : ''));
+      if (method === 'GET' && path === '/api/auth/google/login') {
+        return auth.start(request, response, 'google', studioReturn(url.searchParams));
       }
-      if (method === 'GET' && path === '/api/auth/callback') return await auth.finish(request, response, url.searchParams);
+      if (method === 'GET' && path === '/api/auth/google/callback') return await auth.finish(request, response, 'google', url.searchParams);
+      if (method === 'GET' && path === '/api/repositories/github/connect') {
+        return auth.start(request, response, 'github', studioReturn(url.searchParams));
+      }
+      if (method === 'GET' && path === '/api/auth/callback') return await auth.finish(request, response, 'github', url.searchParams);
       if (method === 'POST' && path === '/api/auth/logout') return auth.logout(request, response);
       const publicMatch = path.match(publicAction);
       if (publicMatch) return await handlePublic(request, response, path, publicMatch);
@@ -187,10 +219,17 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
       if (!path.startsWith('/api/')) throw new HttpError(404, '找不到此页面。');
       const user = auth.requireUser(request);
       if (method === 'GET' && path === '/api/session') {
-        return json(response, 200, { login: user.login, installUrl: github.installUrl });
+        return json(response, 200, { id: user.id, login: user.login, githubEnabled: Boolean(github),
+          githubLogin: github?.connection(user.id) ?? null, installUrl: github?.installUrl });
       }
       if (method === 'GET' && path === '/api/repositories') {
+        requireThat(github, 404, 'GitHub 仓库授权未配置。');
         return json(response, 200, await github.repositories(user));
+      }
+      if (method === 'POST' && path === '/api/repositories/github/disconnect') {
+        requireThat(github, 404, 'GitHub 仓库授权未配置。');
+        github.disconnect(user.id);
+        return json(response, 200, {});
       }
       if (method === 'POST' && path === '/api/gitlab/ssh-key') {
         requireThat(gitlab, 404, '企业 GitLab SSH 未配置。');
@@ -234,18 +273,20 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const host = env.ROLEUNION_HOST || '127.0.0.1';
   const origin = new URL(env.ROLEUNION_ORIGIN || 'http://localhost:' + port).origin;
   const needed = [
-    'ROLEUNION_GITHUB_APP_ID', 'ROLEUNION_GITHUB_PRIVATE_KEY', 'ROLEUNION_GITHUB_CLIENT_ID',
-    'ROLEUNION_GITHUB_CLIENT_SECRET', 'ROLEUNION_SESSION_SECRET', 'ROLEUNION_LLM_API_KEY', 'ROLEUNION_LLM_DEFAULT_MODEL',
+    'ROLEUNION_SESSION_SECRET', 'ROLEUNION_LLM_API_KEY', 'ROLEUNION_LLM_DEFAULT_MODEL',
   ];
+  const githubKeys = ['ROLEUNION_GITHUB_APP_ID', 'ROLEUNION_GITHUB_PRIVATE_KEY', 'ROLEUNION_GITHUB_CLIENT_ID', 'ROLEUNION_GITHUB_CLIENT_SECRET'];
+  const githubEnabled = githubKeys.some(key => env[key]);
+  if (githubEnabled) needed.push(...githubKeys);
   const missing = needed.filter(key => !env[key]);
   if (missing.length) throw new Error('Missing configuration: ' + missing.join(', '));
   if (env.ROLEUNION_SESSION_SECRET.length < 32) throw new Error('ROLEUNION_SESSION_SECRET must have at least 32 characters.');
-  const github = createGitHub({
+  const github = githubEnabled ? createGitHub({
     slug: env.ROLEUNION_GITHUB_APP_SLUG,
     appId: env.ROLEUNION_GITHUB_APP_ID,
     privateKey: env.ROLEUNION_GITHUB_PRIVATE_KEY.replaceAll('\\n', '\n'),
     oauth: { clientId: env.ROLEUNION_GITHUB_CLIENT_ID, clientSecret: env.ROLEUNION_GITHUB_CLIENT_SECRET },
-  });
+  }) : null;
   const model = createModel({
     baseUrl: env.ROLEUNION_LLM_BASE_URL,
     name: env.ROLEUNION_LLM_DEFAULT_MODEL,
@@ -254,7 +295,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const dataDir = env.ROLEUNION_DATA_DIR || fileURLToPath(new URL('../../../data', import.meta.url));
   const gitlab = createGitLabSsh({ dataDir, sshHost: env.ROLEUNION_GITLAB_SSH_HOST,
     webOrigin: env.ROLEUNION_GITLAB_WEB_ORIGIN, knownHosts: env.ROLEUNION_GITLAB_KNOWN_HOSTS });
-  createRoleUnionServer({ origin, github, gitlab, model, storage: new FileStorage(dataDir), sessionSecret: env.ROLEUNION_SESSION_SECRET,
+  const google = createGoogle({ clientId: env.ROLEUNION_GOOGLE_CLIENT_ID, clientSecret: env.ROLEUNION_GOOGLE_CLIENT_SECRET });
+  createRoleUnionServer({ origin, github, gitlab, google, model, storage: new FileStorage(dataDir), sessionSecret: env.ROLEUNION_SESSION_SECRET,
     sendResetCode: createResetMailer(env),
     providers: createLoginProviders({
       feishu: { appId: env.ROLEUNION_FEISHU_APP_ID, appSecret: env.ROLEUNION_FEISHU_APP_SECRET },

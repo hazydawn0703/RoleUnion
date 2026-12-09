@@ -6,7 +6,7 @@ RoleUnion 是面向软件产品团队的 AI 需求工作台。用户通过项目
 
 ## 从第一次反馈到一份 PRD
 
-1. **建立项目并分享需求链接。** 项目负责人用 GitHub 登录 Studio，选择可写的 GitHub 仓库或填写企业 GitLab 仓库的 SSH 地址，再录入产品规划。系统初始化治理目录后才创建项目。通过「复制需求链接」邀请用户。
+1. **建立项目并分享需求链接。** 用邮箱或 Google 登录 Studio。连接自己的 GitHub 账号或绑定企业 GitLab 的个人 SSH 公钥，再选择可写仓库并录入产品规划。系统初始化治理目录后创建项目。通过「复制需求链接」邀请用户。
 2. **让用户确认问题。** 用户打开链接，用邮箱和密码、飞书或企业微信登录后与小鲸对话。每段对话可以附最多 5 张 PNG、JPEG 或 WebP 截图，每张最多 2 MiB。小鲸读取页面、控件和异常提示，请用户核实定位。例如，用户说「导出的订单金额对不上」，小鲸可以追问是哪张报表、在什么场景下对账、期望看到什么结果。小鲸整理出问题、场景和期望结果后，用户可以继续补充，也可以点击「确认并提交」。同一账号再次打开入口即可继续最近的对话。小鲸将独立事项逐条列出，确认后分别登记缺陷和需求，产品经理可在「缺陷」查看故障报告。
 3. **对照规划决定是否接纳。** 在「用户需求」中，产品经理可以查看用户原话、规划引文和判断理由。系统标出符合规划或有明确排除依据的需求，依据不足的交给产品经理裁定。已接纳的需求在仓库接入后进入代码分析。
 4. **根据实现确定要改的部分。** 接入仓库后，系统读取基准分支上固定提交的相关文件，区分已有行为、需要修改的部分和待核实事项。产品经理在「候选改动」中核对文件与行号，可以把多个用户反馈涉及的同一项改动合并，也可以把一项需求拆开处理。
@@ -14,9 +14,11 @@ RoleUnion 是面向软件产品团队的 AI 需求工作台。用户通过项目
 
 ## 协作与仓库接入
 
-反馈用户通过项目链接选择已启用的登录方式。使用同一方式和账号登录可继续此前的访谈。邮箱、飞书和企业微信各自保存会话归属。项目负责人在「规划与仓库」按 GitHub 用户名邀请成员。**产品协作者**可以管理规划、查看代码证据和评审 PRD，**仓库管理员**负责连接仓库。企业 GitLab 项目成员还需绑定具备仓库读取权限的个人 SSH 公钥。
+反馈用户通过项目链接选择已启用的登录方式，可使用同一账号继续此前的访谈。项目负责人在「规划与仓库」按 Studio 账号 ID 邀请成员，受邀人可从 Studio 页眉复制自己的 ID。**产品协作者**可以管理规划、查看代码证据和评审 PRD，**仓库管理员**负责连接仓库。项目成员需用自己的仓库授权读取关联仓库。
 
-GitHub 仓库通过 GitHub App 授权，账号需具备仓库写权限，App 需获得 Contents 读写权限。企业 GitLab 仓库使用个人账号的 SSH 权限。建项和重新关联都需要向默认分支提交 RoleUnion 治理文档，GitLab 会执行默认分支的保护规则。
+Studio 的账号与仓库授权分别管理。Google 登录使用 Google 的账号标识。邮箱注册使用 RoleUnion 生成的账号标识。两种方式的邮箱相同也会建立各自的账号。GitHub 仓库通过 GitHub App 的用户授权访问，权限取决于个人账号和 App 共同拥有的权限。企业 GitLab 仓库使用个人 SSH 密钥。建项和重新关联都需要向默认分支提交 RoleUnion 治理文档。
+
+GitHub 仓库授权保存在服务进程内存中，服务重启或令牌过期后需要重新连接。Studio 的账号和项目归属保存在数据目录中。此次账号重构使用新的项目空间，旧版 GitHub 登录身份和旧项目归属不会迁入。
 
 登录 Studio 后点击页眉的「企业 GitLab SSH」，把显示的公钥添加到自己企业 GitLab 账号的 SSH Keys 设置。在项目创建或关联界面选择「企业 GitLab SSH」，粘贴仓库的 SSH 地址。基准分支留空时使用仓库默认分支。
 
@@ -38,7 +40,8 @@ npm ci
 
 | 配置 | 填写内容 |
 | --- | --- |
-| GitHub App | 每个服务实例配置一个 App，填写 App ID、slug、Client ID、Client secret 和私钥。回调地址设为 `http://localhost:8787/apps/studio/api/auth/callback`。使用 Contents 读写权限和 Metadata 只读权限，关闭 Webhook。服务多个组织时允许 Any account 安装。 |
+| Google 登录 | 在 Google Cloud 创建 Web 应用 OAuth 客户端，设置 `ROLEUNION_GOOGLE_CLIENT_ID` 和 `ROLEUNION_GOOGLE_CLIENT_SECRET`。授权重定向 URI 为 `{ROLEUNION_ORIGIN}/apps/studio/api/auth/google/callback`。邮箱登录随 Studio 提供。 |
+| GitHub 仓库授权 | 配置 GitHub App 的 App ID、slug、Client ID、Client secret 和私钥。回调地址为 `{ROLEUNION_ORIGIN}/apps/studio/api/auth/callback`。使用 Contents 读写权限和 Metadata 只读权限，关闭 Webhook。服务多个组织时允许 Any account 安装。 |
 | 企业 GitLab SSH | 将 `ROLEUNION_GITLAB_SSH_HOST` 设为企业 GitLab 的 SSH 主机名，可带端口。将 `ROLEUNION_GITLAB_WEB_ORIGIN` 设为 GitLab 的 HTTPS 源地址。将 `ROLEUNION_GITLAB_KNOWN_HOSTS` 设为包含已核实主机公钥的 `known_hosts` 文件绝对路径。RoleUnion 服务需要能连到该主机的 SSH 端口，并安装 Git、OpenSSH 和 `ssh-keygen`。 |
 | 反馈入口邮箱登录 | 先输入邮箱；已注册邮箱输入密码登录，未注册邮箱输入两次一致的密码创建账号。密码加盐哈希随账号记录保存在 `ROLEUNION_DATA_DIR/feedback-accounts`，请将其包含在数据备份中。 |
 | 密码找回邮件 | 配置 `ROLEUNION_SMTP_HOST`、`ROLEUNION_SMTP_PORT`、`ROLEUNION_SMTP_USER`、`ROLEUNION_SMTP_PASSWORD` 和 `ROLEUNION_MAIL_FROM`。Gmail 使用 `smtp.gmail.com:465` 和应用专用密码。SMTP 强制 TLS。未配置时密码登录和注册仍可用，找回密码会明确提示邮件服务未配置。 |

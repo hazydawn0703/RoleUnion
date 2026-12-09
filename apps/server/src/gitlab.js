@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { ensurePublicKey } from './deployKeys.js';
 import { usableSource } from './github.js';
 import { HttpError, requireThat } from './http.js';
+import { studioAccountId } from './studioAccounts.js';
 
 const objectId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const namespace = /^[a-z\d_][a-z\d_.-]*(?:\/[a-z\d_][a-z\d_.-]*)+$/i;
@@ -18,7 +19,7 @@ export function createGitLabSsh({ dataDir, sshHost, webOrigin, knownHosts }, exe
     throw new Error('Configure the enterprise GitLab SSH host, HTTPS origin, and known_hosts file.');
   }
   const keyDir = accountId => {
-    requireThat(/^\d+$/.test(accountId), 403, '请用 GitHub 账号登录 Studio。');
+    requireThat(studioAccountId.test(accountId), 403, '请先登录 Studio。');
     return resolve(dataDir, 'gitlab-user-keys', accountId);
   };
 

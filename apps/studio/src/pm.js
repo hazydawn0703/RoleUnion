@@ -1,6 +1,9 @@
 import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, root, row, show, studioPath, submit, textarea } from './ui.js';
 
 const gitlabSshEnabled = root.dataset.gitlabSshEnabled === 'true';
+let repositoryAccount;
+const returnQuery = currentPath.startsWith('/projects/') ? '?project=' + encodeURIComponent(currentPath.split('/')[2]) : '';
+const githubConnectUrl = studioPath + '/api/repositories/github/connect' + returnQuery;
 
 const fit = { accepted: '符合规划', rejected: '已拒绝', review: '待产品经理裁定' };
 const prdStatus = { accepted: '已采纳', rejected: '已拒绝', returned: '已退回' };
@@ -66,7 +69,7 @@ function repositoryPicker(installUrl) {
   const branch = input('branch', '', { placeholder: 'main' });
   const key = repo => repo.id + '/' + repo.installation;
   const sshUrl = input('ssh-url', '', { placeholder: 'git@gitlab.example.com:group/project.git', maxLength: 240 });
-  const platform = el('select', {}, el('option', { value: 'github' }, 'GitHub'),
+  const platform = el('select', {}, repositoryAccount.githubEnabled && el('option', { value: 'github' }, 'GitHub'),
     gitlabSshEnabled && el('option', { value: 'gitlab' }, '企业 GitLab SSH'));
   let repos = [];
   const status = muted('创建前会验证默认分支的实际写入权限，并初始化 RoleUnion 文档目录。');
@@ -78,17 +81,22 @@ function repositoryPicker(installUrl) {
     status.textContent = repos.length ? '选择仓库后填写产品规划，验证成功才会创建项目。' : '请检查当前账号的仓库写权限，然后重新加载。';
   };
   select.addEventListener('change', () => { branch.value = repos.find(repo => key(repo) === select.value)?.branch || ''; });
-  const githubFields = [field('代码仓库', select), status,
-    row(button(iconLabel('refresh-cw', '加载已授权仓库'), load), installUrl && el('a', { href: installUrl, target: '_blank', rel: 'noreferrer' }, '授权 GitHub App'))];
+  const githubFields = repositoryAccount.githubLogin ? [field('代码仓库', select), status,
+    row(button(iconLabel('refresh-cw', '加载已授权仓库'), load), installUrl && el('a', { href: installUrl, target: '_blank', rel: 'noreferrer' }, '授权 GitHub App'))]
+    : [el('a', { className: 'button', href: githubConnectUrl }, '连接 GitHub 账号')];
   const sshFields = [field('仓库 SSH 地址', sshUrl), row(button('查看我的 SSH 公钥', showGitLabPublicKey))];
-  const fields = el('div', {}, githubFields);
-  platform.addEventListener('change', () => {
-    fields.replaceChildren(...(platform.value === 'gitlab' ? sshFields : githubFields));
-    branch.required = platform.value !== 'gitlab';
+  const fields = el('div');
+  function selectPlatform() {
+    fields.replaceChildren(...(platform.value === 'gitlab' ? sshFields : platform.value === 'github'
+      ? githubFields : [muted('此部署尚未配置仓库授权。')]));
+    branch.required = platform.value === 'github' && Boolean(repositoryAccount.githubLogin);
     branch.placeholder = platform.value === 'gitlab' ? '留空使用仓库默认分支' : 'main';
     branch.value = platform.value === 'gitlab' ? '' : repos.find(repo => key(repo) === select.value)?.branch || '';
-  });
-  return { controls: block(el('h2', {}, '01 · 关联可写仓库'), gitlabSshEnabled && field('仓库平台', platform), fields, field('基准分支', branch)),
+  }
+  platform.addEventListener('change', selectPlatform);
+  selectPlatform();
+  return { controls: block(el('h2', {}, '01 · 关联可写仓库'), repositoryAccount.githubEnabled && gitlabSshEnabled && field('仓库平台', platform),
+    fields, (repositoryAccount.githubLogin || gitlabSshEnabled) && field('基准分支', branch)),
     read() {
       if (platform.value === 'gitlab') return { sshUrl: sshUrl.value.trim(), branch: branch.value };
       const repo = repos.find(repo => key(repo) === select.value);
@@ -198,9 +206,9 @@ function teamPanel(project, action) {
   const connector = el('option', { value: 'connector' }, '仓库管理员 · 仅连接仓库');
   const role = el('select', { name: 'role' }, connector,
     el('option', { value: 'editor' }, '产品协作者 · 管理规划、查看代码证据与评审 PRD'));
-  return block(el('h2', {}, '项目成员'), muted('受邀人使用 GitHub 登录 Studio。访问企业 GitLab 项目时，还需绑定有仓库读取权限的个人 SSH 公钥。'),
+  return block(el('h2', {}, '项目成员'), muted('受邀人可从 Studio 页眉复制账号 ID。连接的仓库仍需成员自己的读取授权。'),
     submit(iconLabel('user-round-plus', '邀请成员'), data => action('invite-member', Object.fromEntries(data)),
-      field('GitHub 用户名', input('login')), field('角色', role)),
+      field('Studio 账号 ID', input('accountId')), field('角色', role)),
     ...project.members.map(m => row(el('span', {}, m.login + ' · ' + roles[m.role] + (m.pending ? ' · 待接受' : '')),
       button(m.pending ? iconLabel('undo-2', '撤销邀请') : iconLabel('user-round-minus', '移除成员'), () => action('remove-member', { id: m.id })))),
     button(iconLabel('copy', '复制项目链接'), async () => { await navigator.clipboard.writeText(location.href); show('已复制项目链接。'); }));
@@ -557,40 +565,29 @@ export async function openManager() {
     if (error.status === 401) return null;
     throw error;
   });
-  const login = new URLSearchParams();
-  if (currentPath.startsWith('/projects/')) login.set('project', currentPath.split('/')[2]);
-  const loginUrl = params => studioPath + '/api/auth/login' + (params.size ? '?' + params : '');
-  const githubLoginUrl = loginUrl(login);
   const query = new URLSearchParams(location.search);
-  if (query.has('loginError')) show('登录授权未完成，请重试。', true);
   if (!session) {
-    login.set('gitlabSsh', '1');
-    const gitlabEntry = gitlabSshEnabled
-      ? el('a', { className: 'button', href: loginUrl(login) }, iconLabel('key-round', '企业 GitLab SSH'))
-      : el('button', { type: 'button', disabled: true }, iconLabel('key-round', '企业 GitLab SSH（未启用）'));
-    render(el('section', { className: 'welcome panel' }, el('h1', {}, '从用户原话到可评审的 PRD'),
-      muted('连接可写代码仓库，让用户需求、产品决策与实现进度保持一致。'),
-      row(el('a', { className: 'primary button', href: githubLoginUrl }, iconLabel('log-in', '使用 GitHub 登录')), gitlabEntry),
-      gitlabSshEnabled && muted('使用 GitHub 登录 Studio，再绑定企业 GitLab 的个人 SSH 公钥。')));
+    const failure = query.has('loginError') ? (returnQuery ? '&' : '?') + 'loginError=1' : '';
+    location.replace(studioPath + '/sign-in' + returnQuery + failure);
     return;
   }
+  repositoryAccount = session;
+  if (query.has('repositoryAuthError')) show('GitHub 仓库授权未完成，请重试。', true);
+  if (query.has('loginError')) show('授权请求已失效，请重试。', true);
   document.querySelector('#session').replaceChildren(row(
     el('span', {}, session.login),
-    el('a', { className: 'button', href: githubLoginUrl }, '切换 GitHub 账号'),
+    button('复制 Studio 账号 ID', async () => { await navigator.clipboard.writeText(session.id); show('已复制 Studio 账号 ID。'); }),
+    session.githubEnabled && el('a', { className: 'button', href: githubConnectUrl },
+      session.githubLogin ? '切换 GitHub 仓库账号 · ' + session.githubLogin : '连接 GitHub 仓库账号'),
+    session.githubLogin && button('断开 GitHub 授权', async () => {
+      await api('/repositories/github/disconnect', {});
+      location.reload();
+    }),
     gitlabSshEnabled && button('企业 GitLab SSH', showGitLabPublicKey),
     button(iconLabel('log-out', '退出'), async () => {
       await api('/auth/logout', {});
       location.assign(studioPath + '/');
     })));
-  if (gitlabSshEnabled && query.has('gitlabSsh') && !query.has('loginError')) {
-    try {
-      await showGitLabPublicKey();
-      query.delete('gitlabSsh');
-      history.replaceState(history.state, '', location.pathname + (query.size ? '?' + query : '') + location.hash);
-    } catch (error) {
-      show(error.message, true);
-    }
-  }
   if (currentPath.startsWith('/projects/')) await openProject(currentPath, session.installUrl);
   else await home(session.installUrl);
 }

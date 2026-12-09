@@ -128,7 +128,7 @@ test('HTTP reset requires verification, revokes all owner sessions and preserves
   const mail = [];
   const storage = new FileStorage(directory);
   const id = randomUUID(), invite = randomUUID();
-  storage.saveProject('discovery', { id, invite, name: 'Reset test', workspace_id: 'discovery', conversations: [], needs: [], operations: {}, revision: 0 });
+  storage.saveProject('studio', { id, invite, name: 'Reset test', workspace_id: 'studio', conversations: [], needs: [], operations: {}, revision: 0 });
   const server = createRoleUnionServer({ origin, github: {}, storage, sessionSecret: secret,
     sendResetCode: async (to, code) => mail.push({ to, code }) });
   server.listen(0, '127.0.0.1');

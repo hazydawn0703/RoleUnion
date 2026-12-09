@@ -4,6 +4,7 @@ import { priorityScore, assessmentSchema, implementationStatus, removeUnreviewed
 import { writeGovernance, governanceFiles } from '../apps/server/src/governance.js';
 import { createGitHub, usableSource } from '../apps/server/src/github.js';
 import { createGitLabSsh } from '../apps/server/src/gitlab.js';
+import { createGoogle } from '../apps/server/src/google.js';
 import { createProjects } from '../apps/server/src/projects.js';
 import { FileStorage } from '../packages/storage/src/fileStorage.js';
 import { randomUUID } from 'node:crypto';
@@ -128,11 +129,11 @@ test('reauthorization during an in-flight failed sync uses the new installation'
     syncGovernance: async target => {
       calls.push(target.installation);
       if (calls.length === 1) return first;
-      assert.equal(storage.getProject('discovery', projectId).governance.status, 'queued');
+      assert.equal(storage.getProject('studio', projectId).governance.status, 'queued');
       return 'new-commit';
     },
   };
-  storage.saveProject('discovery', { id: projectId, workspace_id: 'discovery', owner: 'owner', name: 'Project',
+  storage.saveProject('studio', { id: projectId, workspace_id: 'studio', owner: 'owner', name: 'Project',
     repo, branch: 'main', sha: 'code', revision: 0, operations: {}, plans: [], needs: [], drafts: [], grouping: {},
     governance: { repo, status: 'failed' } });
   const projects = createProjects({ github, storage });
@@ -141,9 +142,9 @@ test('reauthorization during an in-flight failed sync uses the new installation'
     assert.deepEqual(calls, [1]);
     await projects.action({ id: 'owner' }, projectId, 'enable-governance', { repoId: 123, installation: 2 }, randomUUID());
     rejectFirst(new Error('Old installation revoked'));
-    for (let i = 0; i < 100 && storage.getProject('discovery', projectId).governance.status !== 'synced'; i++) await delay(10);
+    for (let i = 0; i < 100 && storage.getProject('studio', projectId).governance.status !== 'synced'; i++) await delay(10);
     assert.deepEqual(calls, [1, 2]);
-    assert.equal(storage.getProject('discovery', projectId).governance.sha, 'new-commit');
+    assert.equal(storage.getProject('studio', projectId).governance.sha, 'new-commit');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -156,7 +157,7 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
   const repo = { id: 11, name: 'team/original', installation: 1 };
   const next = { id: 12, name: 'team/next', installation: 1 };
   let writes = 0;
-  const github = { repositories: async () => [repo, next], syncGovernance: async () => { writes++; return 'commit'; },
+  const github = { assertRead: async () => {}, assertWrite: async () => {}, repositories: async () => [repo, next], syncGovernance: async () => { writes++; return 'commit'; },
     open: async () => ({ sha: 'code', read: async () => 'Plan', files: async () => ({ paths: [] }) }) };
   const projects = createProjects({ storage, github, analysis: {} });
   const projectId = randomUUID(), needId = randomUUID(), partId = randomUUID(), candidateId = randomUUID();
@@ -165,7 +166,7 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
   const valid = { impact: { level: 'team', description: 'Finance team', quote: 'Finance team' }, frequency: { level: 'daily', description: 'Daily', quote: 'Daily' } };
   try {
     await projects.create(owner, { name: 'Project', repository: { repoId: 11, installation: 1, branch: 'main' }, sources: [{ type: 'repository', path: 'plan.md' }] }, projectId);
-    const project = storage.getProject('discovery', projectId);
+    const project = storage.getProject('studio', projectId);
     const decision = { id: randomUUID(), planId: project.planId, verdict: 'accepted' };
     const part = { id: partId, kind: 'change', title: 'Change', references: [{ path: 'src/code.js', start: 1, end: 2, excerpt: 'code' }] };
     project.needs.push({ id: needId, problem: 'Need', context: 'Context', outcome: 'Outcome', quotes: [], decisions: [decision],
@@ -177,7 +178,7 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
       context: { sha: 'code', planId: project.planId, candidateIds: [candidateId], unresolved: [], parts: [{ id: partId, candidateId, needId, part }] } }] });
     const conversationId = randomUUID();
     project.conversations.push({ id: conversationId, userId: 'submitter', proposalId: randomUUID(), proposed: [{ kind: 'request', problem: 'Need', context: 'Context', outcome: 'Outcome', quotes: ['Need'] }] });
-    storage.saveProject('discovery', project);
+    storage.saveProject('studio', project);
     assert.equal((await get()).needs[0].blocked, true);
     assert.equal((await get()).candidates.length, 0);
     assert.equal((await get()).drafts[0].versions[0].blocked, true);
@@ -223,6 +224,29 @@ test('GitHub authorization asks the user to select an account', () => {
   assert.equal(url.searchParams.get('state'), 'oauth-state');
 });
 
+test('Google identity uses an authorization code and a verified Google subject', async () => {
+  const callback = 'https://example.test/apps/studio/api/auth/google/callback';
+  let verified = true;
+  const google = createGoogle({ clientId: 'client', clientSecret: 'secret' }, async (url, options) => {
+    if (url === 'https://oauth2.googleapis.com/token') {
+      assert.equal(options.body.get('code'), 'authorization-code');
+      assert.equal(options.body.get('redirect_uri'), callback);
+      assert.equal(options.body.get('code_verifier'), 'verifier');
+      return Response.json({ access_token: 'google-user-token' });
+    }
+    assert.equal(url, 'https://openidconnect.googleapis.com/v1/userinfo');
+    assert.equal(options.headers.authorization, 'Bearer google-user-token');
+    return Response.json({ sub: 'stable-google-subject', email: 'member@example.test', email_verified: verified });
+  });
+  const authorize = new URL(google.authorizationUrl('state', callback, 'verifier'));
+  assert.equal(authorize.searchParams.get('scope'), 'openid email');
+  assert.equal(authorize.searchParams.get('code_challenge_method'), 'S256');
+  assert.deepEqual(await google.identify('authorization-code', callback, 'verifier'),
+    { id: 'stable-google-subject', login: 'member@example.test' });
+  verified = false;
+  await assert.rejects(google.identify('authorization-code', callback, 'verifier'), { status: 403 });
+});
+
 test('enterprise GitLab uses personal SSH identities and pushes only the project documents to the default branch', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'roleunion-gitlab-test-'));
   try {
@@ -237,6 +261,8 @@ test('enterprise GitLab uses personal SSH identities and pushes only the project
     run('symbolic-ref', 'HEAD', 'refs/heads/main');
     run('config', 'receive.denyCurrentBranch', 'ignore');
     const url = 'ssh://git@gitlab.example.com:2222/team/sub/project.git';
+    const reader = 'studio-' + '4'.repeat(64);
+    const writer = 'studio-' + '7'.repeat(64);
     const writes = [];
     const adapter = createGitLabSsh({ dataDir: directory, sshHost: 'gitlab.example.com:2222',
       webOrigin: 'https://gitlab.example.com', knownHosts: join(directory, 'known_hosts') },
@@ -252,10 +278,10 @@ test('enterprise GitLab uses personal SSH identities and pushes only the project
         callback(error, stdout, stderr);
       });
     });
-    assert.throws(() => adapter.repository('git@other.example.com:team/project.git', '42'), { status: 422 });
-    const repository = adapter.repository(url, '42');
+    assert.throws(() => adapter.repository('git@other.example.com:team/project.git', reader), { status: 422 });
+    const repository = adapter.repository(url, reader);
     assert.equal(repository.webUrl, 'https://gitlab.example.com/team/sub/project');
-    const snapshot = await adapter.open(repository, '', undefined, '42');
+    const snapshot = await adapter.open(repository, '', undefined, reader);
     try {
       assert.equal(snapshot.branch, 'main');
       assert.deepEqual(await snapshot.files(), { paths: ['README.md'], truncated: false });
@@ -264,13 +290,13 @@ test('enterprise GitLab uses personal SSH identities and pushes only the project
       await snapshot.close();
     }
     const id = randomUUID();
-    const sha = await adapter.syncGovernance(repository, id, [{ path: 'index.json', content: '{}\n' }], '72', true);
+    const sha = await adapter.syncGovernance(repository, id, [{ path: 'index.json', content: '{}\n' }], writer, true);
     assert.equal(run('rev-parse', 'main'), sha);
     assert.notEqual(run('rev-parse', 'planning'), sha);
     assert.equal(run('show', 'main:README.md'), '# Product');
     assert.equal(run('show', 'main:RoleUnion/projects/' + id + '/index.json'), '{}');
-    assert.equal(await adapter.syncGovernance(repository, id, [{ path: 'index.json', content: '{}\n' }], '72'), sha);
-    assert.deepEqual(writes, [join(directory, 'gitlab-user-keys', '72', 'identity')]);
+    assert.equal(await adapter.syncGovernance(repository, id, [{ path: 'index.json', content: '{}\n' }], writer), sha);
+    assert.deepEqual(writes, [join(directory, 'gitlab-user-keys', writer, 'identity')]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -289,7 +315,8 @@ test('repository selection requires both user write access and App contents writ
     { id: 3, full_name: 'team/admin', default_branch: 'main', permissions: { admin: true } },
     { id: 4, full_name: 'team/unknown' },
   ];
-  const user = { client: { paginate: async route => route === 'GET /user/installations' ? installations : repositories } };
+  const user = { id: 'user' };
+  github.connect(user.id, { expiresAt: Infinity, client: { paginate: async route => route === 'GET /user/installations' ? installations : repositories } });
   assert.deepEqual(await github.repositories(user), [
     { id: 2, name: 'team/write', branch: 'main', installation: 2 },
     { id: 3, name: 'team/admin', branch: 'main', installation: 2 },
@@ -323,7 +350,7 @@ test('deletion rejects active sync and a pending edit cannot resurrect the delet
   const storage = new FileStorage(directory);
   const owner = { id: 'owner' }, projectId = randomUUID();
   let finishSync, finishOpen;
-  const github = { repositories: async () => [{ id: 1, installation: 1, name: 'team/repo' }],
+  const github = { assertRead: async () => {}, assertWrite: async () => {}, repositories: async () => [{ id: 1, installation: 1, name: 'team/repo' }],
     syncGovernance: async () => 'commit', open: async () => ({ sha: 'code' }) };
   const projects = createProjects({ storage, github });
   const action = (command, body) => projects.action(owner, projectId, command, body, randomUUID());
@@ -332,18 +359,21 @@ test('deletion rejects active sync and a pending edit cannot resurrect the delet
       repository: { repoId: 1, installation: 1, branch: 'main' } }, projectId);
     github.syncGovernance = () => new Promise(resolve => { finishSync = resolve; });
     await action('sync-governance', {});
-    const confirmation = () => ({ name: 'Project', revision: storage.getProject('discovery', projectId).revision });
+    const confirmation = () => ({ name: 'Project', revision: storage.getProject('studio', projectId).revision });
     await assert.rejects(action('delete-project', confirmation()), error => error.status === 409);
     finishSync('commit');
-    for (let i = 0; i < 100 && storage.getProject('discovery', projectId).governance.status !== 'synced'; i++) await delay(10);
-    github.open = () => new Promise(resolve => { finishOpen = resolve; });
+    for (let i = 0; i < 100 && storage.getProject('studio', projectId).governance.status !== 'synced'; i++) await delay(10);
+    let openStarted;
+    const opening = new Promise(resolve => { openStarted = resolve; });
+    github.open = () => new Promise(resolve => { finishOpen = resolve; openStarted(); });
     const editing = action('refresh', {});
+    await opening;
     await action('delete-project', confirmation());
     const rejectedEdit = assert.rejects(editing, error => error.status === 404);
     finishOpen({ sha: 'next-code' });
     await rejectedEdit;
     projects.resume();
-    assert.equal(storage.getProject('discovery', projectId), null);
+    assert.equal(storage.getProject('studio', projectId), null);
     assert.deepEqual(await projects.list(owner), []);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
