@@ -16,6 +16,7 @@ import { createGitHub } from './github.js';
 import { createDeployKeys } from './deployKeys.js';
 import { HttpError, json, readJson, requireThat } from './http.js';
 import { createModel } from './llmAccess.js';
+import { handleMcp } from './mcp.js';
 import { createProjects } from './projects.js';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
@@ -104,6 +105,11 @@ export function createRoleUnionServer({ origin, github, model, storage, sessionS
       }
       requireThat(url.pathname.startsWith(studioPath + '/'), 404, '找不到此页面。');
       const path = url.pathname.slice(studioPath.length);
+      if (path === '/mcp') {
+        requireThat(!request.headers.origin || request.headers.origin === origin, 403, '请求来源无效。');
+        if (!request.headers.authorization) response.setHeader('www-authenticate', 'Bearer');
+        return await handleMcp(request, response, { user: auth.requireMcpUser(request), origin, studioPath, projects, github });
+      }
       if (method === 'POST') requireThat(request.headers.origin === origin, 403, '请求来源无效。');
       if (method === 'GET' && path === '/api/health') return json(response, 200, { status: 'ok' });
       const providerRoute = /^\/api\/feedback\/(feishu|wecom)\/(start|callback)$/.exec(path);
@@ -181,18 +187,20 @@ export function createRoleUnionServer({ origin, github, model, storage, sessionS
 
       if (!path.startsWith('/api/')) throw new HttpError(404, '找不到此页面。');
       const user = auth.requireUser(request);
+      if (method === 'POST' && path === '/api/mcp/token') return json(response, 200, auth.issueMcpToken(request));
+      if (method === 'POST' && path === '/api/mcp/revoke') {
+        auth.revokeMcpToken(request);
+        return json(response, 200, {});
+      }
       if (method === 'GET' && path === '/api/session') return json(response, 200, { login: user.login, installUrl: github.installUrl });
-      if (method === 'GET' && path === '/api/repositories') return json(response, 200, await github.repositories(user));
       if (method === 'GET' && path === '/api/projects') return json(response, 200, projects.list(user));
       const match = path.match(projectAction);
       if (method === 'GET' && match && !match[2]) return json(response, 200, projects.get(user, match[1]));
-      if (method === 'POST' && (path === '/api/projects' || match?.[2])) {
+      if (method === 'POST' && match?.[2] && !['connect-repository', 'takeover', 'start-change'].includes(match[2])) {
         const key = z.uuid().parse(request.headers['idempotency-key']);
         const body = await readJson(request);
         requireThat(body && typeof body === 'object' && !Array.isArray(body), 400, '请求正文必须为对象。');
-        const result = match
-          ? await projects.action(user, match[1], match[2], body, key)
-          : await projects.create(user, body, key);
+        const result = await projects.action(user, match[1], match[2], body, key);
         return json(response, 200, result);
       }
       throw new HttpError(404, '找不到此操作。');
