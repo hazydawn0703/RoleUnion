@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { collectCode, draftSections, complaint, acceptanceCriteria } from './analysis.js';
 import { requirementView, implementationStatuses, removeUnreviewedDrafts, hasAssessment, requireAssessment, assessmentSchema } from './requirements.js';
 import { HttpError, requireThat } from './http.js';
-import { governanceFiles } from './governance.js';
+import { changeInput, proposeChange, proposeTakeover, refreshPull, takeoverInput } from './governance.js';
 
 import { messageInput } from './screenshots.js';
 
@@ -91,22 +91,9 @@ function publicConversation(conversation, project) {
 
 export function createProjects({ github, deployKeys, analysis, storage }) {
   const all = () => storage.listProjects(workspace);
-  const syncing = new Set();
   const disconnecting = new Set();
   const repositoryWrites = new Set();
-  const save = project => {
-    if (!project.governance && project.repo?.installation) project.governance = { repo: project.repo, status: 'queued' };
-    if (project.governance) {
-      const fingerprint = digest(governanceFiles(project));
-      if (fingerprint !== project.governance.fingerprint) {
-        project.governance.fingerprint = fingerprint;
-        project.governance.status = 'queued';
-        project.governance.requestId = randomUUID();
-      }
-    }
-    storage.saveProject(workspace, project);
-    if (project.governance?.status === 'queued') queueMicrotask(() => syncGovernance(project.id));
-  };
+  const save = project => storage.saveProject(workspace, project);
   function read(id) {
     const project = storage.getProject(workspace, id);
     requireThat(project, 404, '找不到项目。');
@@ -118,41 +105,30 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
     return member?.pending ? 'invited' : member?.role;
   }
 
-  async function syncGovernance(projectId) {
-    if (syncing.has(projectId) || disconnecting.has(projectId)) return;
-    syncing.add(projectId);
-    try {
-      while (true) {
-        const project = read(projectId);
-        if (!project.repo || !project.governance) return;
-        const files = governanceFiles(project);
-        let sha;
-        let error;
-        try {
-          sha = await github.syncGovernance(project.governance.repo, project.id, files);
-        } catch (failure) {
-          error = failure instanceof HttpError ? failure.message : '治理仓同步失败，请重试。';
-        }
-        const latest = read(projectId);
-        const changed = latest.governance.requestId !== project.governance.requestId;
-        latest.governance = { ...latest.governance, status: changed ? 'queued' : error ? 'failed' : 'synced',
-          sha, error, at: now() };
-        latest.revision += 1;
-        storage.saveProject(workspace, latest);
-        if (!changed) return;
-      }
-    } catch (error) {
-      console.error('Governance sync failed:', error.name, error.code || '');
-    } finally {
-      syncing.delete(projectId);
-    }
-  }
   function accessible(user, projectId, roles) {
     const project = read(projectId);
     const role = roleOf(project, user);
     requireThat(role, 404, '找不到项目。');
     requireThat(!roles || roles.includes(role), 403, '当前项目角色无权执行此操作。');
     return project;
+  }
+  function acceptedVersion(project, draftId, versionId) {
+    const draft = find(project.drafts, draftId);
+    const version = find(draft.versions, versionId);
+    requireThat(draft.decisions.at(-1)?.verdict === 'accepted' && draft.decisions.at(-1).versionId === versionId,
+      409, '请选择已采纳的 PRD 版本。');
+    for (const item of version.context.parts) {
+      requireAssessment(item);
+      requireAssessment(find(project.needs, item.needId));
+    }
+    return version;
+  }
+
+  async function requireRepositoryWriter(user, project) {
+    requireThat(project.repo, 409, '请先关联仓库。');
+    const repos = await github.repositories(user);
+    requireThat(repos.some(repo => repo.id === project.repo.id && repo.installation === project.repo.installation),
+      403, '当前用户或 GitHub App 已失去仓库访问权限。');
   }
   function invited(projectId, invite) {
     const project = read(projectId);
@@ -166,9 +142,9 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
   }
   function view(project, user) {
     const role = roleOf(project, user);
-    const { id, name, repo, branch, sha, members = [], operations, grouping, groupingHistory, ...rest } = project;
+    const { id, name, repo, branch, sha, members = [], operations, grouping, groupingHistory, governance, ...rest } = project;
     if (role === 'invited') return { id, name, role, offeredRole: members.find(m => m.id === user.id).role };
-    const summary = { id, name, repo, branch, sha, role, pendingKey: project.pendingKey, governance: project.governance };
+    const summary = { id, name, repo, branch, sha, role, revision: project.revision, takeover: project.takeover, changes: project.changes };
     if (role === 'connector') return summary;
     return { ...summary, ...rest,
       needs: project.needs.map(need => requirementView(project, need)),
@@ -285,7 +261,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
   }
 
   const repoInput = z.object({
-    repoId: z.int().positive(), installation: z.int().positive(), branch: short,
+    repoId: z.int().positive(), installation: z.int().positive(), branch: short, baseSha: short.optional(),
   });
 
   const workers = new Set();
@@ -342,19 +318,17 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
       : { id: randomUUID(), status: 'blocked', error: '请先补齐影响范围和发生频率。' };
   }
 
-  async function connectWritable(project, user, input) {
-    requireThat(!repositoryWrites.has(project.id) && !syncing.has(project.id) && !disconnecting.has(project.id), 409, '仓库操作正在进行，请稍后重试。');
+  async function connectRepository(project, user, input) {
+    requireThat(!repositoryWrites.has(project.id) && !disconnecting.has(project.id), 409, '仓库操作正在进行，请稍后重试。');
     repositoryWrites.add(project.id);
     try {
       const repos = await github.repositories(user);
       const repo = repos.find(r => r.id === input.repoId && r.installation === input.installation);
-      requireThat(repo, 403, '请选择你有写权限且已授予 GitHub App Contents 读写权限的仓库。');
+      requireThat(repo, 403, '请选择你有写权限且已授予 GitHub App Contents 读取权限的仓库。');
       project.repo = repo;
       project.branch = input.branch;
       await refresh(project, project.sources);
-      const files = governanceFiles(project);
-      const sha = await github.syncGovernance(repo, project.id, files);
-      project.governance = { repo, sha, status: 'synced', at: now(), fingerprint: digest(files), requestId: randomUUID() };
+      requireThat(!input.baseSha || project.sha === input.baseSha, 409, '默认分支已更新，请重新勘察。');
     } finally {
       repositoryWrites.delete(project.id);
     }
@@ -362,8 +336,6 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
 
   return {
     resume() {
-      all().filter(project => project.repo?.installation).forEach(save);
-      all().filter(project => project.governance?.status === 'queued').forEach(project => syncGovernance(project.id));
       all().filter(project => project.needs.some(need => need.work?.status === 'queued'))
         .forEach(project => runQueue(project.id));
     },
@@ -371,13 +343,27 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
       return all().filter(p => roleOf(p, user)).map(p => ({
         id: p.id, name: p.name, role: roleOf(p, user),
         repo: roleOf(p, user) === 'invited' ? null : p.repo?.name,
-        ...(['owner', 'editor', 'connector'].includes(roleOf(p, user)) && { revision: p.revision, governanceStatus: p.governance?.status,
+        ...(['owner', 'editor', 'connector'].includes(roleOf(p, user)) && { revision: p.revision, takeover: p.takeover,
           needCount: p.needs.length, blockedCount: p.needs.filter(n => !hasAssessment(n)).length }),
         ...(['owner', 'editor'].includes(roleOf(p, user)) && { sources: p.sources, revision: p.revision }),
       }));
     },
     get(user, id) {
       return view(accessible(user, id), user);
+    },
+    approvedDraft(user, projectId, draftId, versionId) {
+      const project = accessible(user, projectId, ['owner', 'editor']);
+      const version = acceptedVersion(project, draftId, versionId);
+      return { draftId, versionId, sections: version.sections, baseSha: version.context.sha,
+        needIds: [...new Set(version.context.parts.map(item => item.needId))] };
+    },
+    approvedDrafts(user, projectId) {
+      const project = accessible(user, projectId, ['owner', 'editor']);
+      return project.drafts.flatMap(draft => {
+        const decision = draft.decisions.at(-1);
+        if (decision?.verdict !== 'accepted') return [];
+        return [{ draftId: draft.id, versionId: decision.versionId, title: find(draft.versions, decision.versionId).sections.title }];
+      });
     },
     async create(user, input, key) {
       const existing = storage.getProject(workspace, key);
@@ -390,7 +376,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
         invite: randomUUID(), operations: {}, revision: 0, plans: [], conversations: [], needs: [],
         grouping: {}, groupingHistory: [], drafts: [] };
       project.sources = sources;
-      await connectWritable(project, user, repository);
+      await connectRepository(project, user, repository);
       const latest = storage.getProject(workspace, key);
       requireThat(!latest || latest.owner === user.id, 409, '项目编号已使用。');
       if (!latest) save(project);
@@ -471,17 +457,23 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
         const input = z.object({ name: short, revision: z.int().nonnegative() }).strict().parse(body);
         requireThat(input.name === project.name, 422, '输入的项目名称不匹配。');
         requireThat(input.revision === project.revision, 409, '项目已更新，请刷新后重试。');
-        requireThat(!syncing.has(projectId) && !repositoryWrites.has(projectId) && !workers.has(projectId)
+        requireThat(!repositoryWrites.has(projectId) && !workers.has(projectId)
           && !disconnecting.has(projectId), 409, '项目正在处理任务，请稍后再删除。');
         storage.deleteProject(workspace, projectId);
         return { id: projectId };
       }
       const roles = { 'invite-member': ['owner'], 'remove-member': ['owner'],
         'disconnect-repository': ['owner', 'connector'],
-        'enable-governance': ['owner', 'connector'],
+        'takeover': ['owner', 'connector'], 'refresh-delivery': ['owner', 'editor', 'connector'],
         'accept-invite': ['invited', 'editor', 'connector'], 'connect-repository': ['owner', 'connector'] };
       const load = () => accessible(user, projectId, Object.hasOwn(roles, command) ? roles[command] : ['owner', 'editor']);
       const disconnect = command === 'disconnect-repository';
+      const proposesPull = ['takeover', 'start-change'].includes(command);
+      if (proposesPull) {
+        load();
+        requireThat(!repositoryWrites.has(projectId) && !disconnecting.has(projectId), 409, '仓库操作正在进行，请稍后重试。');
+        repositoryWrites.add(projectId);
+      }
       if (disconnect) {
         load();
         requireThat(!disconnecting.has(projectId), 409, '正在解除关联，请稍后重试。');
@@ -491,6 +483,39 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
       try {
         result = await mutate(load, user.id + '/' + key, command, async project => {
           switch (command) {
+            case 'takeover': {
+              const input = z.object(takeoverInput).strict().parse(body);
+              await requireRepositoryWriter(user, project);
+              if (project.takeover) {
+                project.takeover = await refreshPull(github, project.repo, project.takeover, true);
+                if (project.takeover.pull.state !== 'closed') return project.takeover.pull;
+              }
+              project.takeover = await proposeTakeover(github, project, input, key);
+              return project.takeover.pull;
+            }
+            case 'start-change': {
+              const input = z.object(changeInput).strict().parse(body);
+              await requireRepositoryWriter(user, project);
+              requireThat(project.takeover, 409, '请先提交接管并合并接管 PR。');
+              project.takeover = await refreshPull(github, project.repo, project.takeover, true);
+              requireThat(project.takeover.pull.state === 'merged', 409, '接管 PR 尚未合并。');
+              const version = acceptedVersion(project, input.draftId, input.versionId);
+              project.changes ??= [];
+              const existing = project.changes.find(change => change.id === input.versionId);
+              if (existing) return (await refreshPull(github, project.repo, existing)).pull;
+              const change = await proposeChange(github, project, version, input);
+              project.changes.push(change);
+              return change.pull;
+            }
+            case 'refresh-delivery': {
+              if (project.takeover && project.takeover.pull.state !== 'merged') {
+                project.takeover = await refreshPull(github, project.repo, project.takeover, true);
+              }
+              if (project.changes) project.changes = await Promise.all(project.changes.map(change =>
+                change.pull.state === 'merged' ? change : refreshPull(github, project.repo, change)));
+              return { takeover: project.takeover?.pull,
+                changes: project.changes?.map(({ id, draftId, versionId, specs, pull }) => ({ id, draftId, versionId, specs, pull })) ?? [] };
+            }
             case 'complete-assessment': {
               const input = z.object({ needId: id, assessment: assessmentSchema, source: short, confirmed: z.literal(true), revision: z.int().nonnegative() }).parse(body);
               requireThat(input.revision === project.revision, 409, '项目已更新，请刷新后重试。');
@@ -504,7 +529,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
             case 'disconnect-repository': {
               const input = z.object({ revision: z.int().nonnegative(), repository: short }).parse(body);
               requireThat(input.revision === project.revision && project.repo?.name === input.repository, 409, '仓库关联已变化，请刷新后重试。');
-              requireThat(!syncing.has(projectId) && !repositoryWrites.has(projectId) && !workers.has(projectId), 409, '正在处理此仓库，请稍后再解除关联。');
+              requireThat(!repositoryWrites.has(projectId) && !workers.has(projectId), 409, '正在处理此仓库，请稍后再解除关联。');
               const freeze = (sha, ref) => { ref.url = 'https://github.com/' + project.repo.name + '/blob/' + sha + '/' + ref.path.split('/').map(encodeURIComponent).join('/') + (ref.start ? '#L' + ref.start + '-L' + ref.end : ''); };
               for (const plan of project.plans) for (const source of plan.sources) if (source.type === 'repository' && !source.url) freeze(source.sha, source);
               for (const need of project.needs) {
@@ -516,27 +541,15 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
                   for (const ref of item.references) if (!ref.url) freeze(version.context.sha, ref);
                 }
               }
-              (project.repositoryHistory ??= []).push({ repo: project.repo, branch: project.branch, sha: project.sha, governance: project.governance, groupingHistory: project.groupingHistory, by: user.id, at: now() });
+              (project.repositoryHistory ??= []).push({ repo: project.repo, branch: project.branch, sha: project.sha, takeover: project.takeover, changes: project.changes, groupingHistory: project.groupingHistory, by: user.id, at: now() });
               project.sources = project.plans.find(p => p.id === project.planId).sources.map(s => ({ type: 'inline', title: s.type === 'inline' ? s.title : s.path, text: s.text }));
-              project.repo = null; project.branch = null; project.sha = null; project.governance = null;
+              project.repo = null; project.branch = null; project.sha = null;
+              delete project.takeover;
+              delete project.changes;
               project.groupingHistory = [];
               delete project.pendingKey;
               return {};
             }
-            case 'enable-governance': {
-              requireThat(project.repo, 422, '请先连接代码仓库。');
-              const input = repoInput.parse({ ...body, branch: project.branch });
-              const repos = await github.repositories(user);
-              const repo = repos.find(r => r.id === input.repoId && r.installation === input.installation && r.name === project.repo.name);
-              requireThat(repo, 403, '请选择关联代码仓库的 GitHub App 授权。');
-              project.governance = { repo, status: 'queued' };
-              return {};
-            }
-            case 'sync-governance':
-              requireThat(project.governance, 422, '请先由仓库管理员启用治理仓。');
-              project.governance.status = 'queued';
-              project.governance.requestId = randomUUID();
-              return {};
             case 'set-implementation': {
               const input = z.object({ needId: id, revision: z.int().nonnegative(), status: z.enum(implementationStatuses),
                 reason: short, release: z.string().trim().max(1000) }).parse(body);
@@ -568,7 +581,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
             }
             case 'connect-repository': {
               requireThat(!project.repo, 409, '请先解除当前仓库关联。');
-              await connectWritable(project, user, repoInput.parse(body));
+              await connectRepository(project, user, repoInput.parse(body));
               project.needs.filter(n => n.work?.status === 'waiting-repository').forEach(queue);
               return {};
             }
@@ -674,6 +687,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
           }
         });
       } finally {
+        if (proposesPull) repositoryWrites.delete(projectId);
         if (disconnect) {
           disconnecting.delete(projectId);
           const current = read(projectId);
