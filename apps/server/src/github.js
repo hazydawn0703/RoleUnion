@@ -1,6 +1,5 @@
 import { App, Octokit } from 'octokit';
 import { HttpError, requireThat } from './http.js';
-import { writeGovernance } from './governance.js';
 
 const accessError = () => new HttpError(503, '无法读取 GitHub 仓库。请检查 GitHub App 的仓库授权，然后重试。');
 export const usableSource = file => file.type === 'blob' && ['100644', '100755'].includes(file.mode)
@@ -10,17 +9,64 @@ export const usableSource = file => file.type === 'blob' && ['100644', '100755']
 
 export function createGitHub({ slug, ...config }) {
   const app = new App(config);
+  async function repositoryClient(repo, permissions) {
+    const credentials = await app.octokit.auth({ type: 'installation', installationId: repo.installation,
+      repositoryIds: [repo.id], permissions });
+    const client = new Octokit({ auth: credentials.token });
+    const [owner, name] = repo.name.split('/');
+    const options = { owner, repo: name, request: { signal: AbortSignal.timeout(30_000) } };
+    const { data } = await client.rest.repos.get(options);
+    requireThat(data.id === repo.id, 409, '仓库身份已变化。');
+    return { client, options, base: data.default_branch };
+  }
+  const pullView = data => ({
+    number: data.number, url: data.html_url, branch: data.head.ref, base: data.base.ref,
+    headSha: data.head.sha, state: data.merged ? 'merged' : data.state,
+    mergeSha: data.merged ? data.merge_commit_sha : null,
+  });
   return {
-    async syncGovernance(repo, projectId, files) {
+    async draftPull(repo, { branch, baseSha, title, body, files }) {
+      const { client, options, base } = await repositoryClient(repo, { contents: 'write', pull_requests: 'write' });
+      const { data: pulls } = await client.rest.pulls.list({ ...options, state: 'all', head: options.owner + ':' + branch });
+      if (pulls.length) return pullView((await client.rest.pulls.get({ ...options, pull_number: pulls[0].number })).data);
+      const { data: ref } = await client.rest.git.getRef({ ...options, ref: 'heads/' + base });
+      requireThat(ref.object.sha === baseSha, 409, '默认分支已前进，请重新勘察后提交。');
+      const { data: parent } = await client.rest.git.getCommit({ ...options, commit_sha: baseSha });
+      const { data: tree } = await client.rest.git.createTree({ ...options, base_tree: parent.tree.sha,
+        tree: files.map(({ path, content }) => content === null
+          ? { path, mode: '100644', type: 'blob', sha: null }
+          : { path, mode: '100644', type: 'blob', content }),
+      });
+      const { data: commit } = await client.rest.git.createCommit({ ...options, message: title, tree: tree.sha, parents: [baseSha] });
       try {
-        const authentication = await app.octokit.auth({ type: 'installation', installationId: repo.installation,
-          repositoryIds: [repo.id], permissions: { contents: 'write' } });
-        const client = new Octokit({ auth: authentication.token });
-        return await writeGovernance(client, repo, projectId, files);
+        await client.rest.git.createRef({ ...options, ref: 'refs/heads/' + branch, sha: commit.sha });
       } catch (error) {
-        if (error instanceof HttpError) throw error;
-        throw new HttpError(503, '文档写入默认分支失败。请确认 GitHub App 具有 Contents 读写权限且默认分支规则允许其直接提交；若分支有并发更新，请重试。');
+        if (error.status !== 422) throw error;
+        const { data: existing } = await client.rest.git.getRef({ ...options, ref: 'heads/' + branch });
+        const { data: head } = await client.rest.git.getCommit({ ...options, commit_sha: existing.object.sha });
+        requireThat(head.parents[0]?.sha === baseSha && head.tree.sha === tree.sha, 409, '工作分支已有其他内容。');
       }
+      try {
+        return pullView((await client.rest.pulls.create({ ...options, head: branch, base, title, body, draft: true })).data);
+      } catch (error) {
+        if (error.status !== 422) throw error;
+        const { data: concurrent } = await client.rest.pulls.list({ ...options, state: 'open', head: options.owner + ':' + branch });
+        if (!concurrent.length) throw error;
+        return pullView(concurrent[0]);
+      }
+    },
+    async pull(repo, number) {
+      const { client, options, base } = await repositoryClient(repo, { contents: 'read', pull_requests: 'read' });
+      const { data } = await client.rest.pulls.get({ ...options, pull_number: number });
+      requireThat(data.base.ref === base && data.base.repo.id === repo.id && data.head.repo?.id === repo.id, 409, 'PR 的仓库或目标分支已变化。');
+      return pullView(data);
+    },
+    async verifyChangeCheck(repo, headSha) {
+      const { client, options } = await repositoryClient(repo, { checks: 'read' });
+      const { data } = await client.rest.checks.listForRef({ ...options, ref: headSha,
+        check_name: 'roleunion', filter: 'latest' });
+      requireThat(data.check_runs.some(run => run.head_sha === headSha && run.conclusion === 'success'),
+        409, '合并前的 PR 提交缺少通过的 roleunion CI 检查。');
     },
     installUrl: slug ? 'https://github.com/apps/' + encodeURIComponent(slug) + '/installations/new' : undefined,
     authorizationUrl(state, redirectUri) {
@@ -50,7 +96,7 @@ export function createGitHub({ slug, ...config }) {
             installation_id: installation.id,
           });
           return repositories.filter(repo => (repo.permissions?.push === true || repo.permissions?.admin === true)
-            && installation.permissions?.contents === 'write').map(repo => ({
+            && ['read', 'write'].includes(installation.permissions?.contents)).map(repo => ({
             id: repo.id, name: repo.full_name, branch: repo.default_branch, installation: installation.id,
           }));
         }));
@@ -71,18 +117,19 @@ export function createGitHub({ slug, ...config }) {
         const metadata = await client.rest.repos.get({ ...options, request: { signal: AbortSignal.timeout(20_000) } });
         if (metadata.data.id !== repo.id) throw new Error('Repository identity changed');
         const { data: commit } = await client.rest.repos.getCommit({
-          ...options, request: { signal: AbortSignal.timeout(20_000) }, ref: pinnedSha || branch,
+          ...options, request: { signal: AbortSignal.timeout(20_000) }, ref: pinnedSha || branch || metadata.data.default_branch,
         });
         const sha = commit.sha;
         return {
           sha,
-          async files() {
+          defaultBranch: metadata.data.default_branch,
+          async files(filter = usableSource) {
             try {
               const { data } = await client.rest.git.getTree({
                 owner, repo: name, tree_sha: commit.commit.tree.sha, recursive: 'true',
                 request: { signal: AbortSignal.timeout(20_000) },
               });
-              const source = data.tree.filter(usableSource).map(file => file.path);
+              const source = data.tree.filter(filter).map(file => file.path);
               return { paths: source, truncated: Boolean(data.truncated) };
             } catch {
               throw accessError();
