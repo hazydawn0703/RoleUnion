@@ -1,3 +1,5 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -141,12 +143,20 @@ function fakeModel(state) {
 
 test('GitHub project, conversation clarification, planning gate, code evidence, grouping and PRD decisions', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'roleunion-test-'));
-  const state = { sha: 'a'.repeat(40), calls: [], blocked: false, policy: repoPolicy };
+  const state = { sha: 'a'.repeat(40), calls: [], blocked: false, policy: repoPolicy, pulls: [], pullFiles: new Map() };
   const git = {
-    syncGovernance: async (_repo, _projectId, files) => {
-      if (state.governanceBlocked) throw new HttpError(503, 'Governance write access missing.');
-      state.governanceFiles = files;
-      return 'c'.repeat(40);
+    draftPull: async (_repo, input) => {
+      const previous = state.pulls.find(pull => pull.branch === input.branch);
+      if (previous) return previous;
+      const number = state.pulls.length + 1;
+      const pull = { number, branch: input.branch, base: 'main', state: 'open', url: 'https://github.com/example/store/pull/' + number };
+      state.pulls.push(pull);
+      state.pullFiles.set(number, input.files);
+      return pull;
+    },
+    pull: async (_repo, number) => state.pulls[number - 1],
+    verifyChangeCheck: async (_repo, headSha) => {
+      if (headSha !== state.verifiedHead) throw new HttpError(409, 'Missing roleunion CI check');
     },
     authorizationUrl: token => 'https://github.com/login/oauth/authorize?state=' + token,
     signIn: async login => ({ id: login, login }),
@@ -154,10 +164,23 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     repositories: async user => ['tech', 'owner', 'editor'].includes(user.id) ? [repo] : [],
     open: async (_repo, _branch, pinned) => {
       if (state.blocked) throw new HttpError(503, 'GitHub access revoked.');
+      const merged = state.pulls.find(pull => pull.mergeSha && pull.mergeSha === pinned);
+      const files = new Map([[changedFiles[0], code], [changedFiles[1], state.policy]]);
+      files.set('docs/robustness-acceptance.md', '# Run repository tests');
+      files.set('RoleUnion/projects/previous/README.md', '# Historical project snapshot');
+      files.set('openspec/specs/orders/spec.md', '# Order export');
+      for (const pull of state.pulls) {
+        if (pull.state !== 'merged' || (pinned && pull.number > (merged?.number ?? 0))) continue;
+        for (const file of state.pullFiles.get(pull.number)) {
+          if (file.content === null) files.delete(file.path);
+          else files.set(file.path, file.content);
+        }
+      }
       return {
+        defaultBranch: 'main',
         sha: pinned || state.sha,
-        files: async () => ({ paths: changedFiles, truncated: false }),
-        read: async path => ({ [changedFiles[0]]: code, [changedFiles[1]]: state.policy })[path],
+        files: async filter => ({ paths: filter ? [...files.keys()] : changedFiles, truncated: false }),
+        read: async path => files.get(path),
       };
     },
   };
@@ -217,6 +240,25 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     return data;
   }
 
+  const tokens = new Map();
+  async function mcp(cookie, name, args, expected = 200) {
+    if (!tokens.has(cookie)) tokens.set(cookie, (await api('/mcp/token', { cookie, body: {} })).token);
+    const client = new Client({ name: 'roleunion-test', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(address + studio + '/mcp'), {
+      requestInit: { headers: { Authorization: 'Bearer ' + tokens.get(cookie) } },
+    }));
+    try {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError ? result.structuredContent?.status : 200, expected, JSON.stringify(result));
+      return result.isError ? result.structuredContent : JSON.parse(result.content[0].text);
+    } finally {
+      await client.close();
+    }
+  }
+  const attach = (cookie, fields, expected) => mcp(cookie, 'connect_repository', {
+    repository: repo.name, baseSha: state.sha, confirmed: true, mode: 'requirements', requestId: randomUUID(), ...fields,
+  }, expected);
+
   try {
     await start();
     assert.match(await (await request('/')).text(), /RoleUnion/);
@@ -228,24 +270,28 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const tech = await login('tech');
     const editor = await login('editor');
     const create = { name: 'Store', repository: { repoId: repo.id, installation: repo.installation, branch: 'main' }, sources: [{ type: 'inline', title: 'Roadmap', text: repoPolicy }] };
-    await api('/projects', { body: create, cookie: other, expected: 403 });
-    await api('/projects', { body: { name: 'Missing repository', sources: create.sources }, cookie, expected: 422 });
-    const failedKey = randomUUID();
-    state.governanceBlocked = true;
-    await api('/projects', { body: create, cookie, key: failedKey, expected: 503 });
-    assert.equal((await api('/projects', { cookie })).length, 0);
-    state.governanceBlocked = false;
+    assert.equal((await request('/mcp')).status, 401);
+    await api('/projects', { body: create, cookie, expected: 404 });
+    await attach(other, { name: create.name, sources: create.sources }, 403);
+    const inspection = await mcp(cookie, 'inspect_repository', { repository: repo.name });
+    assert(inspection.paths.includes('openspec/specs/orders/spec.md'));
+    assert(inspection.paths.includes('docs/robustness-acceptance.md'));
+    assert(!inspection.paths.includes('RoleUnion/projects/previous/README.md'));
+    assert.equal(inspection.legacyProjectCount, 1);
     const key = randomUUID();
-    const { id } = await api('/projects', { body: create, cookie, key });
-    assert.equal((await api('/projects', { body: create, cookie, key })).id, id);
+    const creation = { name: create.name, sources: create.sources, requestId: key };
+    const { projectId: id, feedbackUrl } = await attach(cookie, creation);
+    assert.match(feedbackUrl, new RegExp(id));
+    assert.equal((await attach(cookie, creation)).projectId, id);
+    const connected = await mcp(cookie, 'inspect_repository', { repository: repo.name });
+    assert.deepEqual(connected.existingProjects.map(project => project.projectId), [id]);
+    assert.equal(state.pulls.length, 0);
     const path = '/projects/' + id;
     const get = () => api(path, { cookie });
     const act = (command, body, expected) => api(path + '/' + command, { cookie, body, expected });
     const initial = await get();
     assert.equal(initial.repo.name, repo.name);
     assert.equal(initial.sha, state.sha);
-    assert.equal(initial.governance.status, 'synced');
-    assert.match(state.governanceFiles.find(file => file.path === 'plans/' + initial.planId + '/plan.md').content, /finance reconciliation/);
     await api(path, { cookie: other, expected: 404 });
     const invite = '/submit/' + id + '/' + initial.invite;
     await api(invite, { expected: 401 });
@@ -322,17 +368,16 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(waiting.needs[0].decisions[0].verdict, 'accepted');
     assert(waiting.needs[0].analysis);
     assert(state.calls.includes('select-files'));
-    const connect = { repoId: repo.id, installation: repo.installation, branch: 'main' };
-    await act('connect-repository', connect, 409);
+    await attach(cookie, { projectId: id }, 409);
     await act('invite-member', { login: 'tech', role: 'connector' });
     await act('invite-member', { login: 'editor', role: 'editor' });
     const memberAction = (cookie, command, body, expected) => api(path + '/' + command, { cookie, body, expected });
     assert.equal((await api(path, { cookie: tech })).offeredRole, 'connector');
-    await memberAction(tech, 'connect-repository', connect, 403);
+    await attach(tech, { projectId: id }, 403);
     await memberAction(other, 'accept-invite', {}, 404);
     await memberAction(tech, 'accept-invite', {});
     await memberAction(editor, 'accept-invite', {});
-    assert.deepEqual(Object.keys(await api(path, { cookie: tech })).sort(), ['id','name','repo','branch','sha','role','governance'].sort());
+    assert.deepEqual(Object.keys(await api(path, { cookie: tech })).sort(), ['id','name','repo','branch','sha','role','revision'].sort());
     await memberAction(tech, 'refresh', {}, 403);
     await memberAction(tech, 'edit-project', create, 403);
     const edit = { name: 'Finance', sources: [{ ...create.sources[0], title: 'Finance priorities' }], revision: (await get()).revision };
@@ -342,25 +387,25 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await get()).sources[0].title, 'Finance priorities');
     await memberAction(editor, 'edit-project', edit, 409);
     await memberAction(editor, 'invite-member', { login: 'other', role: 'editor' }, 403);
-    await memberAction(editor, 'connect-repository', connect, 403);
-    await memberAction(tech, 'connect-repository', { ...connect, repoId: 999 }, 409);
-    await memberAction(tech, 'connect-repository', connect, 409);
+    await attach(editor, { projectId: id }, 403);
+
+    await attach(tech, { projectId: id }, 409);
     await when(project => project.candidates.length === 1);
-    const second = await api('/projects', { body: { ...create, name: 'Second' }, cookie: editor });
-    assert.deepEqual(new Set((await api('/projects', { cookie: editor })).map(p => p.id)), new Set([id, second.id]));
-    assert.equal((await api('/projects/' + second.id, { cookie: editor })).name, 'Second');
-    await api('/projects/' + second.id, { cookie, expected: 404 });
+    const { projectId: secondId } = await attach(editor, { name: 'Second', sources: create.sources });
+    assert.deepEqual(new Set((await api('/projects', { cookie: editor })).map(p => p.id)), new Set([id, secondId]));
+    assert.equal((await api('/projects/' + secondId, { cookie: editor })).name, 'Second');
+    await api('/projects/' + secondId, { cookie, expected: 404 });
     const secondAction = (command, body, expected, actor = editor) =>
-      api('/projects/' + second.id + '/' + command, { cookie: actor, body, expected });
+      api('/projects/' + secondId + '/' + command, { cookie: actor, body, expected });
     await secondAction('disconnect-repository', { revision: 0, repository: repo.name }, 404, other);
-    const secondBefore = await api('/projects/' + second.id, { cookie: editor });
+    const secondBefore = await api('/projects/' + secondId, { cookie: editor });
     await secondAction('disconnect-repository', { revision: secondBefore.revision, repository: repo.name });
-    assert.equal((await api('/projects/' + second.id, { cookie: editor })).repo, null);
-    state.governanceBlocked = true;
-    await secondAction('connect-repository', connect, 503);
-    assert.equal((await api('/projects/' + second.id, { cookie: editor })).repo, null);
-    state.governanceBlocked = false;
-    await secondAction('connect-repository', connect);
+    assert.equal((await api('/projects/' + secondId, { cookie: editor })).repo, null);
+    state.blocked = true;
+    await attach(editor, { projectId: secondId }, 503);
+    assert.equal((await api('/projects/' + secondId, { cookie: editor })).repo, null);
+    state.blocked = false;
+    await attach(editor, { projectId: secondId });
     await act('remove-member', { id: 'tech' });
     await api(path, { cookie: tech, expected: 404 });
     await submit('Need net totals for reconciliation');
@@ -413,19 +458,36 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await act('set-implementation', { ...statusUpdate, revision: 0, release: 'https://example.com/releases/1' }, 409);
     await act('set-implementation', { ...statusUpdate, release: 'https://example.com/releases/1' });
     assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '已上线');
-    await when(p => p.governance.status === 'synced');
     await act('invite-member', { login: 'tech', role: 'connector' });
     await memberAction(tech, 'accept-invite', {});
-    state.governanceBlocked = true;
-    await memberAction(tech, 'enable-governance', connect);
-    await when(p => p.governance.status === 'failed');
-    state.governanceBlocked = false;
-    await act('sync-governance', {});
-    await when(p => p.governance.status === 'synced');
-    const governanceIndex = JSON.parse(state.governanceFiles.find(f => f.path === 'index.json').content);
-    assert.equal(governanceIndex.requirements.find(n => n.id === first.id).status, '已上线');
-    assert(state.governanceFiles.some(f => f.path === 'prds/' + draft.id + '/record.json'));
-    assert(state.governanceFiles.some(f => f.path === 'prds/' + draft.id + '/versions/' + regenerated.versionId + '.md'));
+    const spec = { path: 'RoleUnion/specs/orders.md', content: '# Orders\n\n## 行为\n\nFinance can export.\n\n## 验收场景\n\nExports contain net totals.' };
+    const takeover = await mcp(cookie, 'propose_takeover', { projectId: id, requestId: randomUUID(),
+      confirmed: true, baseSha: state.sha, specifications: [spec], agents: '# Rules', transition: 'Adopt order specs', retireOpenSpec: true });
+    assert.equal(takeover.state, 'open');
+    assert(state.pullFiles.get(takeover.number).some(file => file.content === null && file.path === 'openspec/specs/orders/spec.md'));
+    assert.equal((await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() })).mode, 'requirements');
+    Object.assign(state.pulls[takeover.number - 1], { state: 'merged', mergeSha: 'c'.repeat(40) });
+    assert.equal((await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() })).mode, 'full');
+    const version = await mcp(cookie, 'read_approved_prd', { projectId: id, draftId: draft.id, versionId: regenerated.versionId });
+    assert.equal(version.versionId, regenerated.versionId);
+    const changeInput = { projectId: id, confirmed: true, baseSha: state.sha, draftId: draft.id,
+      versionId: version.versionId, specifications: [spec], design: 'Use the net total at export.', tasks: ['Test order export'] };
+    const change = await mcp(cookie, 'start_engineering_change', { ...changeInput, requestId: randomUUID() });
+    assert.equal((await mcp(cookie, 'start_engineering_change', { ...changeInput, requestId: randomUUID() })).number, change.number);
+    Object.assign(state.pulls[change.number - 1], { state: 'merged', mergeSha: 'd'.repeat(40), headSha: 'e'.repeat(40) });
+    await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() }, 422);
+    const changeFile = state.pullFiles.get(change.number).find(file => file.path.endsWith('change.json'));
+    const record = JSON.parse(changeFile.content);
+    record.tasks[0].done = true;
+    record.approvedAcceptanceEvidence = 'Order export regression suite';
+    record.acceptance.forEach(item => { item.evidence = 'Order export regression test'; });
+    changeFile.content = JSON.stringify(record);
+    await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() }, 409);
+    state.verifiedHead = 'e'.repeat(40);
+    const delivery = await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() });
+    assert.equal(delivery.changes[0].pull.state, 'merged');
+    assert(delivery.releases.some(release => release.needId === first.id));
+
     const outdated = await act('draft', { candidates: [left.id] });
     state.sha = 'b'.repeat(40);
     await act('refresh', {});
@@ -489,7 +551,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(saved.bugs[0].problem, 'Export crashes');
     assert(!saved.needs.some(n => n.kind === 'bug'));
     assert.equal((await api(thread, { cookie: author })).outcomes[0].status, 'reported');
-    const deleting = await when(p => p.governance.status === 'synced');
+    const deleting = await get();
     const confirmation = { name: deleting.name, revision: deleting.revision };
     await api(path + '/delete-project', { cookie: await login('editor'), body: confirmation, expected: 403 });
     await api(path + '/delete-project', { cookie: await login('tech'), body: confirmation, expected: 403 });
