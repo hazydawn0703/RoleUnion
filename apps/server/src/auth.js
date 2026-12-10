@@ -6,6 +6,7 @@ const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
 
 export function createAuth({ secret, origin, studioPath, github }) {
   const users = new Map();
+  const mcpSessions = new Map();
   const secure = new URL(origin).protocol === 'https:';
   const redirectUri = origin + studioPath + '/api/auth/callback';
   const sign = data => createHmac('sha256', secret).update(data).digest('base64url');
@@ -39,6 +40,26 @@ export function createAuth({ secret, origin, studioPath, github }) {
       requireThat(user && session.expiresAt > Date.now(), 401, '请登录 GitHub。');
       return user;
     },
+    issueMcpToken(request) {
+      const user = this.requireUser(request);
+      const { id } = read(request, 'roleunion_session');
+      this.revokeMcpToken(request);
+      const token = randomBytes(32).toString('base64url');
+      user.mcpToken = sign(token);
+      mcpSessions.set(user.mcpToken, id);
+      return { token, expiresAt: user.expiresAt };
+    },
+    revokeMcpToken(request) {
+      const user = this.requireUser(request);
+      mcpSessions.delete(user.mcpToken);
+      delete user.mcpToken;
+    },
+    requireMcpUser(request) {
+      const match = /^Bearer ([\w-]{43})$/i.exec(request.headers.authorization || '');
+      const user = match && users.get(mcpSessions.get(sign(match[1])));
+      requireThat(user && user.expiresAt > Date.now(), 401, '请使用有效的 RoleUnion MCP 令牌。');
+      return user;
+    },
     start(response, returnPath) {
       const state = randomBytes(32).toString('base64url');
       response.writeHead(302, {
@@ -51,7 +72,11 @@ export function createAuth({ secret, origin, studioPath, github }) {
       requireThat(state && state === params.get('state') && params.get('code'), 400, 'GitHub 登录已失效，请重新开始。');
       const user = await github.signIn(params.get('code'), redirectUri);
       const id = randomBytes(32).toString('base64url');
-      for (const [key, stored] of users) if (stored.expiresAt <= Date.now()) users.delete(key);
+      for (const [key, stored] of users) {
+        if (stored.expiresAt > Date.now()) continue;
+        mcpSessions.delete(stored.mcpToken);
+        users.delete(key);
+      }
       users.set(id, { ...user, expiresAt: Date.now() + lifetime * 1000 });
       response.writeHead(303, {
         location: studioPath + returnPath,
@@ -59,7 +84,9 @@ export function createAuth({ secret, origin, studioPath, github }) {
       }).end();
     },
     logout(request, response) {
-      users.delete(read(request, 'roleunion_session')?.id);
+      const id = read(request, 'roleunion_session')?.id;
+      mcpSessions.delete(users.get(id)?.mcpToken);
+      users.delete(id);
       response.writeHead(204, { 'set-cookie': cookie('roleunion_session', '', 0) }).end();
     },
   };
