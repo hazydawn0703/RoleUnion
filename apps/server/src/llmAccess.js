@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { measureModel } from './analysisMetrics.js';
 
 export function createModel({
   baseUrl = 'https://api.openai.com/v1',
@@ -6,7 +7,10 @@ export function createModel({
   name,
   fetchImpl = fetch,
 }) {
-  return async function runModel(task, instructions, data, schema, images = []) {
+  return (task, instructions, data, schema, images = []) =>
+    measureModel(task, name, record => runModel(task, instructions, data, schema, images, record));
+
+  async function runModel(task, instructions, data, schema, images, record) {
     if (!apiKey || !name) throw new Error('Model credentials are missing');
     const contract = JSON.stringify(z.toJSONSchema(schema, { io: 'output' }));
     const input = JSON.stringify({ task, data });
@@ -21,6 +25,7 @@ export function createModel({
       signal: AbortSignal.timeout(180_000),
       body: JSON.stringify({
         model: name,
+        ...(task === 'select-related-files' && name === 'deepseek-flash' ? { thinking: { type: 'disabled' } } : {}),
         response_format: { type: 'json_object' },
         messages: [
           {
@@ -39,6 +44,7 @@ export function createModel({
     });
     if (!response.ok) throw new Error('Model HTTP ' + response.status);
     const body = await response.json();
+    record?.(body);
     return schema.parse(JSON.parse(body.choices[0].message.content));
-  };
+  }
 }
