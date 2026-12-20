@@ -20,27 +20,30 @@ const sshArgs = ['-F', 'none', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes'
 const sshTarget = 'git@github.com';
 const transportError = () => new HttpError(422, '仓库读取失败。请检查 Deploy key、仓库名称及基准分支，再试一次。');
 
+export async function ensurePublicKey(dir, label) {
+  await mkdir(dir, { mode: 0o700, recursive: true });
+  const identity = join(dir, 'identity');
+  // Publish the complete private key atomically, including across concurrent requests.
+  const read = async () => (await exec('ssh-keygen', ['-y', '-P', '', '-f', identity])).stdout.trim();
+  try { return await read(); } catch {
+    const temp = await mkdtemp(join(dir, '.generate-'));
+    try {
+      const key = join(temp, 'identity');
+      await exec('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', label, '-f', key]);
+      try { await link(key, identity); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+    return read();
+  }
+}
+
 export function createDeployKeys(dataDir) {
   function keyDir(id) {
     return resolve(dataDir, 'repository-keys', z.uuid().parse(id));
   }
-  async function publicKey(id) {
-    const dir = keyDir(id);
-    await mkdir(dir, { mode: 0o700, recursive: true });
-    const identity = join(dir, 'identity');
-    // Publish the complete private key atomically, including across concurrent requests.
-    const read = async () => (await exec('ssh-keygen', ['-y', '-P', '', '-f', identity])).stdout.trim();
-    try { return await read(); } catch {
-      const temp = await mkdtemp(join(dir, '.generate-'));
-      try {
-        const key = join(temp, 'identity');
-        await exec('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'RoleUnion ' + id, '-f', key]);
-        try { await link(key, identity); } catch (error) { if (error.code !== 'EEXIST') throw error; }
-      } finally {
-        await rm(temp, { recursive: true, force: true });
-      }
-      return read();
-    }
+  function publicKey(id) {
+    return ensurePublicKey(keyDir(id), 'RoleUnion ' + id);
   }
   async function open(repo, branch, pinnedSha) {
     const { name } = deployInput.parse({ name: repo.name, branch });

@@ -162,6 +162,7 @@ function teamPanel(project, action) {
 
 function analysisUsage(metrics) {
   if (!metrics) return null;
+  const cache = { hit: '命中缓存', cold: '首次拉取', updated: '增量拉取' };
   const stages = { 'select-repositories': '选择仓库', 'select-files': '选择文件', 'select-related-files': '跨仓选择文件', analyze: '联合分析' };
   const seconds = ms => (ms / 1000).toFixed(1) + ' 秒';
   const tokens = value => value == null ? '未返回' : value.toLocaleString('zh-CN');
@@ -171,7 +172,7 @@ function analysisUsage(metrics) {
     muted(usage(metrics)),
     muted('模型调用 ' + metrics.calls.length + ' 次 · ' + seconds(metrics.modelMs)
       + ' · 费用' + (metrics.cost ? ' ' + metrics.cost.amount + ' ' + metrics.cost.currency : '未返回')),
-    ...metrics.repositories.map(r => muted('打开 ' + r.name + ' · ' + seconds(r.durationMs))),
+    ...metrics.repositories.map(r => muted('打开 ' + r.name + (r.cache ? ' · ' + cache[r.cache] : '') + ' · ' + seconds(r.durationMs))),
     ...metrics.calls.map((c, i) => muted((i + 1) + '. ' + stages[c.task] + (c.failed ? '（失败）' : '')
       + ' · ' + c.model + ' · ' + seconds(c.durationMs) + ' · ' + usage(c))));
 }
