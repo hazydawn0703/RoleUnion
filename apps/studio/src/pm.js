@@ -1,4 +1,4 @@
-import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, submit, textarea } from './ui.js';
+import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
 
 const fit = { accepted: '符合规划', rejected: '已拒绝', review: '待产品经理裁定' };
 const prdStatus = { accepted: '已采纳', rejected: '已拒绝', returned: '已退回' };
@@ -53,7 +53,7 @@ function mcpConnection(installUrl, project) {
   tokenDetails.hidden = true;
   return block(el('h2', {}, '通过 Agent 接入仓库'),
     muted('在 Codex 或 WorkBuddy 添加远程 Streamable HTTP MCP。将个人令牌配置为 Bearer 凭证，再在仓库会话中发起接入。'),
-    el('code', {}, location.origin + studioPath + '/mcp'),
+    el('code', {}, location.origin + workspacePath + '/mcp'),
     row(button('签发 MCP 令牌', async () => {
       const { token, expiresAt } = await api('/mcp/token', {});
       tokenField.value = token;
@@ -114,10 +114,10 @@ async function home(installUrl, selectedId) {
       const visible = projects.filter(p => (p.name + ' ' + (p.repo || '')).toLowerCase().includes(query.toLowerCase()));
       list.replaceChildren(...(visible.length ? visible.map(project => block(
         el('div', { className: 'project-row' }, el('div', { className: 'project-title' }, icon('folder'), el('div', {},
-          el('a', { className: 'project-name', href: studioPath + '/projects/' + project.id }, project.name), muted(project.repo || '尚未关联代码仓库'))),
+          el('a', { className: 'project-name', href: workspacePath + '/projects/' + project.id }, project.name), muted(project.repo || '尚未关联代码仓库'))),
         row(badge(roles[project.role]), badge(project.takeover?.pull.state === 'merged' ? '完整治理' : project.repo ? '需求治理' : '未关联', project.takeover?.pull.state === 'merged' ? 'accepted' : 'review'))),
         row(muted((project.needCount ?? 0) + ' 条需求'), project.blockedCount > 0 && badge(project.blockedCount + ' 条待补齐', 'rejected'),
-          el('a', { className: 'button', href: studioPath + '/projects/' + project.id }, '进入工作区'),
+          el('a', { className: 'button', href: workspacePath + '/projects/' + project.id }, '进入工作区'),
           project.sources && button('编辑资料', () => view(project, 'edit'))),
         project.role !== 'invited' && disconnectControl(project, async body => {
           await api('/projects/' + project.id + '/disconnect-repository', body); await home(installUrl);
@@ -445,7 +445,7 @@ async function openProject(path, installUrl) {
   }
 
   function view() {
-    const back = el('a', { className: 'back', href: studioPath + '/' }, iconLabel('arrow-left', '切换项目'));
+    const back = el('a', { className: 'back', href: workspacePath + '/' }, iconLabel('arrow-left', '切换项目'));
     if (project.role === 'invited') {
       render(back, heading(project.name, '邀请你担任' + roles[project.offeredRole]),
         button(iconLabel('check', '接受项目邀请'), () => action('accept-invite', {}), 'primary'));
@@ -502,7 +502,7 @@ async function openProject(path, installUrl) {
         project.repo && button(iconLabel('refresh-cw', '刷新当前仓库与规划'), () => action('refresh', {}))),
         project.role === 'owner' && teamPanel(project, action),
         project.role === 'owner' && repositoryPanel(project, action, installUrl),
-        deleteControl(project, () => location.assign(studioPath + '/'))];
+        deleteControl(project, () => location.assign(workspacePath + '/'))];
       if (project.role === 'editor' && project.repo) content.push(governancePanel(project, action, installUrl));
     }
     const blocked = project.needs.filter(n => n.blocked).length;
@@ -538,13 +538,13 @@ export async function openManager() {
   if (!session) {
     render(el('section', { className: 'welcome panel' }, el('h1', {}, '从用户原话到可评审的 PRD'),
       muted('连接可写代码仓库，让用户需求、产品决策与实现进度保持一致。'),
-      el('a', { className: 'primary button', href: studioPath + '/api/auth/login' +
+      el('a', { className: 'primary button', href: workspacePath + '/api/auth/login' +
         (currentPath.startsWith('/projects/') ? '?project=' + encodeURIComponent(currentPath.split('/')[2]) : '') }, iconLabel('log-in', '使用 GitHub 登录'))));
     return;
   }
   document.querySelector('#session').replaceChildren(row(el('span', {}, session.login), button(iconLabel('log-out', '退出'), async () => {
     await api('/auth/logout', {});
-    location.assign(studioPath + '/');
+    location.assign(workspacePath + '/');
   })));
   if (currentPath.startsWith('/projects/')) await openProject(currentPath, session.installUrl);
   else await home(session.installUrl);

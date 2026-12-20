@@ -19,7 +19,7 @@ export function createGitLabSsh({ dataDir, sshHost, webOrigin, knownHosts, cache
     throw new Error('Configure the enterprise GitLab SSH host, HTTPS origin, and known_hosts file.');
   }
   const keyDir = accountId => {
-    requireThat(studioAccountId.test(accountId), 403, '请先登录 Studio。');
+    requireThat(studioAccountId.test(accountId), 403, '请先登录 Workspace。');
     return resolve(dataDir, 'gitlab-user-keys', accountId);
   };
 
@@ -95,7 +95,7 @@ export function createGitLabSsh({ dataDir, sshHost, webOrigin, knownHosts, cache
   }
 
   return {
-    publicKey: accountId => ensurePublicKey(keyDir(accountId), 'RoleUnion Studio'),
+    publicKey: accountId => ensurePublicKey(keyDir(accountId), 'RoleUnion Workspace'),
     repository,
     async assertRead(repo, accountId) {
       await defaultBranch(gitFor(repo, accountId), repo);

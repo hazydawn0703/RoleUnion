@@ -1,6 +1,8 @@
 const pendingKeys = new Map();
 export const studioPath = '/apps/studio';
-export const currentPath = location.pathname.slice(studioPath.length);
+export const workspacePath = '/workspace';
+const basePath = location.pathname.startsWith(workspacePath + '/') ? workspacePath : studioPath;
+export const currentPath = location.pathname.slice(basePath.length);
 export const root = document.querySelector('#app');
 const notice = document.querySelector('#notice');
 let noticeTimer;
@@ -80,7 +82,7 @@ export async function api(path, body, explicitKey) {
   const id = explicitKey || path + '\n' + content;
   const key = explicitKey || pendingKeys.get(id) || crypto.randomUUID();
   if (content !== undefined && !explicitKey) pendingKeys.set(id, key);
-  const response = await fetch(studioPath + '/api' + path, content === undefined ? {} : {
+  const response = await fetch(basePath + '/api' + path, content === undefined ? {} : {
     method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: content,
   });
   const result = response.status === 204 ? null : await response.json();

@@ -16,6 +16,7 @@ import { HttpError } from '../apps/server/src/http.js';
 import { investigate } from '../apps/server/src/interview.js';
 
 const origin = 'http://localhost:8787';
+const workspace = '/workspace';
 const studio = '/apps/studio';
 const repo = { id: 501, name: 'example/store', branch: 'main', installation: 77 };
 const repoPolicy = 'We support finance reconciliation. Customer-facing quote export is out of scope.';
@@ -205,7 +206,8 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     address = 'http://127.0.0.1:' + server.address().port;
   }
   function request(path, options) {
-    return fetch(address + studio + path, { redirect: 'manual', ...options });
+    const feedback = /^\/(login|submit\/|api\/(email|feedback|submit)\/)/.test(path);
+    return fetch(address + (feedback ? studio : workspace) + path, { redirect: 'manual', ...options });
   }
   async function login(code, loginPath = '/api/auth/login', returnPath = '/') {
     const response = await request(loginPath);
@@ -213,7 +215,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const oauthCookie = response.headers.get('set-cookie').split(';')[0];
     const result = await request('/api/auth/callback?state=' + state + '&code=' + code, { headers: { cookie: oauthCookie } });
     assert.equal(result.status, 303);
-    assert.equal(result.headers.get('location'), studio + returnPath);
+    assert.equal(result.headers.get('location'), workspace + returnPath);
     return result.headers.getSetCookie()[0].split(';')[0];
   }
 
@@ -244,7 +246,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
   async function mcp(cookie, name, args, expected = 200) {
     if (!tokens.has(cookie)) tokens.set(cookie, (await api('/mcp/token', { cookie, body: {} })).token);
     const client = new Client({ name: 'roleunion-test', version: '1' });
-    await client.connect(new StreamableHTTPClientTransport(new URL(address + studio + '/mcp'), {
+    await client.connect(new StreamableHTTPClientTransport(new URL(address + workspace + '/mcp'), {
       requestInit: { headers: { Authorization: 'Bearer ' + tokens.get(cookie) } },
     }));
     try {
@@ -262,6 +264,11 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
   try {
     await start();
     assert.match(await (await request('/')).text(), /RoleUnion/);
+    assert.match(await (await fetch(address + studio + '/')).text(), /提交需求/);
+    for (const path of ['/pm.js', '/app.js', '/api/projects', '/api/auth/login', '/mcp', '/projects/' + randomUUID()]) {
+      assert.equal((await fetch(address + studio + path)).status, 404, path);
+    }
+    assert.equal((await fetch(address + workspace + '/login')).status, 404);
     assert.equal((await request('/.env')).status, 404);
     assert.equal((await fetch(address + '/api/auth/login')).status, 404);
     await api('/projects', { expected: 401 });
@@ -693,7 +700,7 @@ test('Feishu and WeCom sign in to the original feedback project with isolated id
   assert.equal(create.status, 201);
   const thread = await create.json();
   assert.equal((await get(conversations + '/' + thread.id, wecom)).status, 404);
-  assert.equal((await get('/api/projects', feishu)).status, 401);
+  assert.equal((await get('/api/projects', feishu)).status, 404);
   assert.equal((await fetch(base + '/api/feedback/logout', { method: 'POST', headers: { cookie: feishu, origin } })).status, 204);
   assert.equal((await get('/api' + project, feishu)).status, 401);
   assert.equal((await info(await signIn('feishu'))).latest, thread.id);

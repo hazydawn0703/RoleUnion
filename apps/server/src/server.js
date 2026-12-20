@@ -23,6 +23,7 @@ const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const projectAction = new RegExp('^/api/projects/(' + uuid + ')(?:/([a-z-]+))?$');
 const publicAction = new RegExp('^/api/submit/(' + uuid + ')/(' + uuid + ')(?:/conversations(?:/(' + uuid + ')(?:/(message|confirm))?)?)?$');
 const page = new RegExp('^/(?:projects/' + uuid + '|submit/' + uuid + '/' + uuid + ')?$');
+const workspacePath = '/workspace';
 const studioPath = '/apps/studio';
 const studio = new URL('../../studio/', import.meta.url);
 const studioRequire = createRequire(new URL('package.json', studio));
@@ -46,7 +47,7 @@ const assets = {
 export function createRoleUnionServer({ origin, github, gitlab, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
   const feedbackAuth = createFeedbackAuth({ origin, studioPath, providers });
   const emailAuth = createEmailAuth({ dataDir: storage.baseDir, secret: sessionSecret, sendResetCode });
-  const auth = createAuth({ secret: sessionSecret, origin, studioPath, github });
+  const auth = createAuth({ secret: sessionSecret, origin, workspacePath, github });
   const projects = createProjects({ github, gitlab, deployKeys, analysis: createAnalysis(model), storage });
   projects.resume();
   const publicPosts = new Map();
@@ -99,16 +100,27 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
     try {
       const url = new URL(request.url, origin);
       const method = request.method;
-      if (method === 'GET' && ['/', studioPath].includes(url.pathname)) {
-        response.writeHead(308, { location: studioPath + '/' }).end();
+      if (method === 'GET' && ['/', workspacePath, studioPath].includes(url.pathname)) {
+        response.writeHead(308, { location: (url.pathname === studioPath ? studioPath : workspacePath) + '/' }).end();
         return;
       }
-      requireThat(url.pathname.startsWith(studioPath + '/'), 404, '找不到此页面。');
-      const path = url.pathname.slice(studioPath.length);
+      const workspace = url.pathname.startsWith(workspacePath + '/');
+      requireThat(workspace || url.pathname.startsWith(studioPath + '/'), 404, '找不到此页面。');
+      const path = url.pathname.slice((workspace ? workspacePath : studioPath).length);
+      if (!workspace && method === 'GET' && path === '/') {
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+          .end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RoleUnion Studio</title><main><h1>提交需求</h1><p>请打开项目团队提供的反馈链接，与小鲸对话。</p></main></html>');
+        return;
+      }
+      const shared = ['/ui.js', '/styles.css', '/lucide.css', '/lucide.woff2', '/brand-mark.png', '/favicon.ico'];
+      const feedback = path === '/login' || path.startsWith('/submit/') || path.startsWith('/api/submit/')
+        || path.startsWith('/api/email/') || path.startsWith('/api/feedback/')
+        || ['/login.js', '/submission.js', '/submission.css', '/whaleStage.js', '/whale.webp', '/paper-relief.webp'].includes(path);
+      requireThat(shared.includes(path) || workspace !== feedback, 404, '找不到此页面。');
       if (path === '/mcp') {
         requireThat(!request.headers.origin || request.headers.origin === origin, 403, '请求来源无效。');
         if (!request.headers.authorization) response.setHeader('www-authenticate', 'Bearer');
-        return await handleMcp(request, response, { user: auth.requireMcpUser(request), origin, studioPath, projects, github });
+        return await handleMcp(request, response, { user: auth.requireMcpUser(request), origin, workspacePath, studioPath, projects, github });
       }
       if (method === 'POST') requireThat(request.headers.origin === origin, 403, '请求来源无效。');
       if (method === 'GET' && path === '/api/health') return json(response, 200, { status: 'ok' });

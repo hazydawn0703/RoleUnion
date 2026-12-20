@@ -9,7 +9,7 @@ const projectId = z.uuid();
 const requestId = z.uuid();
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 
-export async function handleMcp(request, response, { user, origin, studioPath, projects, github }) {
+export async function handleMcp(request, response, { user, origin, workspacePath, studioPath, projects, github }) {
   const server = new McpServer({ name: 'RoleUnion', version: '1.0.0' }, {
     instructions: '先勘察默认分支和现行规格。如果已有可访问项目，先请用户选择继续使用哪个项目或创建新项目，再确认治理方式。接管与工程变更只创建草稿 PR。请在原仓库完成代码、测试和评审，通过查询交付进度核验合并结果。',
   });
@@ -45,7 +45,7 @@ export async function handleMcp(request, response, { user, origin, studioPath, p
         requireThat(relevant.includes(path), 422, '只能读取勘察清单中的文件。');
         files.push({ path, content: await snapshot.read(path) });
       }
-      const url = origin + studioPath;
+      const url = origin + workspacePath;
       const existingProjects = projects.list(user).filter(project => project.repo?.toLowerCase() === repo.name.toLowerCase())
         .map(({ id, name, role }) => ({ projectId: id, name, role, projectUrl: url + '/projects/' + id }));
       return { repository: repo.name, branch: snapshot.defaultBranch, sha: snapshot.sha, paths: relevant, truncated, files,
@@ -64,10 +64,10 @@ export async function handleMcp(request, response, { user, origin, studioPath, p
         ? await projects.action(user, input.projectId, 'connect-repository', repository, input.requestId)
         : await projects.create(user, { name: input.name, sources: input.sources, repository }, input.requestId);
       const project = projects.get(user, input.projectId ?? result.id);
-      const url = origin + studioPath;
+      const url = origin + workspacePath;
       return { projectId: project.id, mode: 'requirements', pendingTakeover: input.mode === 'full',
         projectUrl: url + '/projects/' + project.id,
-        feedbackUrl: project.invite && url + '/submit/' + project.id + '/' + project.invite };
+        feedbackUrl: project.invite && origin + studioPath + '/submit/' + project.id + '/' + project.invite };
     });
   tool('propose_takeover', '提交接管草稿 PR。提供已确认的迁移说明、保留其他规则的 AGENTS.md 和规格基线。',
     { projectId, requestId, ...takeoverInput }, false, ({ projectId, requestId, ...body }) =>

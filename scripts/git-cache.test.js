@@ -40,7 +40,7 @@ async function fixture(t) {
   return { dir, first, commit, calls, git, open: options => openCachedGit({ git, root, remote, ...options }) };
 }
 
-test('Studio SSH adapter reuses a persistent cache across instances with fresh caller credentials', async t => {
+test('Workspace SSH adapter reuses a persistent cache across instances with fresh caller credentials', async t => {
   const { dir } = await fixture(t);
   const keys = [];
   let fetches = 0;

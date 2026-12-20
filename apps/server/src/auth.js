@@ -4,15 +4,15 @@ import { requireThat } from './http.js';
 const lifetime = 8 * 3600;
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 
-export function createAuth({ secret, origin, studioPath, github }) {
+export function createAuth({ secret, origin, workspacePath, github }) {
   const users = new Map();
   const mcpSessions = new Map();
   const secure = new URL(origin).protocol === 'https:';
-  const redirectUri = origin + studioPath + '/api/auth/callback';
+  const redirectUri = origin + workspacePath + '/api/auth/callback';
   const sign = data => createHmac('sha256', secret).update(data).digest('base64url');
 
   function cookie(name, value, age) {
-    return name + '=' + value + '; Path=' + studioPath + '/; HttpOnly; SameSite=Lax; Max-Age=' + age + (secure ? '; Secure' : '');
+    return name + '=' + value + '; Path=' + workspacePath + '/; HttpOnly; SameSite=Lax; Max-Age=' + age + (secure ? '; Secure' : '');
   }
 
   function issue(name, data, age) {
@@ -79,7 +79,7 @@ export function createAuth({ secret, origin, studioPath, github }) {
       }
       users.set(id, { ...user, expiresAt: Date.now() + lifetime * 1000 });
       response.writeHead(303, {
-        location: studioPath + returnPath,
+        location: workspacePath + returnPath,
         'set-cookie': [issue('roleunion_session', { id }, lifetime), cookie('roleunion_oauth', '', 0)],
       }).end();
     },
