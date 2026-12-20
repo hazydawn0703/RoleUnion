@@ -34,7 +34,7 @@ Agent 通过 MCP 勘察默认分支，确认现有规格及规划来源。用户
 node RoleUnion/validate.mjs RoleUnion/changes/<变更ID>/change.json
 ```
 
-合并后，从 Studio 或 MCP 刷新交付状态。RoleUnion 核验实际合并提交中的规格和变更记录，以及合并前 PR 提交的检查结果。发布由产品负责人或协作者另行登记。
+合并后，从 Workspace 或 MCP 刷新交付状态。RoleUnion 核验实际合并提交中的规格和变更记录，以及合并前 PR 提交的检查结果。发布由产品负责人或协作者另行登记。
 
 ## 删除项目
 
