@@ -137,7 +137,7 @@ function fakeModel(state) {
     } else {
       throw new Error('Unexpected model task ' + task);
     }
-    return Response.json({ choices: [{ message: { content: JSON.stringify(output) } }] });
+    return Response.json({ usage: { prompt_tokens: 30, completion_tokens: 10 }, choices: [{ message: { content: JSON.stringify(output) } }] });
   } });
 }
 
@@ -423,6 +423,10 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(first.implementationStatus, '待评审');
     assert.equal(project.needs.find(need => need.conversationId === rejected).implementationStatus, '已拒绝');
     assert.deepEqual(first.analysis.parts.map(part => part.kind), ['change', 'satisfied', 'verify']);
+    assert.deepEqual(first.analysis.metrics.calls.map(c => c.task), ['select-files', 'select-files', 'analyze']);
+    assert.equal(first.analysis.metrics.totalTokens, 120);
+    assert.equal(first.analysis.metrics.repositories[0].sha, first.analysis.sha);
+    assert.equal(first.analysis.coverage.evidence, 2);
     assert.match(first.analysis.parts[0].references[0].excerpt, /gross_total/);
 
     const [left, right] = project.candidates;

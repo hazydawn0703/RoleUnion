@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { measureAnalysis, measureRepository } from './analysisMetrics.js';
+import { inventoryScope } from './repositoryInventory.js';
 import { collectCode, draftSections, complaint, acceptanceCriteria } from './analysis.js';
 import { requirementView, implementationStatuses, removeUnreviewedDrafts, hasAssessment, requireAssessment, assessmentSchema } from './requirements.js';
 import { HttpError, requireThat } from './http.js';
@@ -89,7 +91,7 @@ function publicConversation(conversation, project) {
   };
 }
 
-export function createProjects({ github, deployKeys, analysis, storage }) {
+export function createProjects({ github, gitlab, deployKeys, analysis, storage }) {
   const all = () => storage.listProjects(workspace);
   const disconnecting = new Set();
   const repositoryWrites = new Set();
@@ -146,7 +148,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
     if (role === 'invited') return { id, name, role, offeredRole: members.find(m => m.id === user.id).role };
     const summary = { id, name, repo, branch, sha, role, revision: project.revision, takeover: project.takeover, changes: project.changes };
     if (role === 'connector') return summary;
-    return { ...summary, ...rest,
+    return { ...summary, ...rest, multiRepository: Boolean(inventoryScope(repo)),
       needs: project.needs.map(need => requirementView(project, need)),
       drafts: project.drafts.map(draft => ({ ...draft, versions: draft.versions.map(version => ({ ...version,
         blocked: version.context.parts.some(item => !hasAssessment(item) || !hasAssessment(find(project.needs, item.needId))),
@@ -185,7 +187,11 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
     }
   }
 
-  function openSnapshot(project, pinnedSha) {
+  function openSnapshot(project, pinnedSha, accountId) {
+    if (project.repo.type === 'gitlab') {
+      requireThat(gitlab, 403, 'GitLab 仓库授权尚未启用。');
+      return gitlab.open(project.repo, project.branch, pinnedSha, accountId);
+    }
     const reader = project.repo.type === 'deploy-key' ? deployKeys : github;
     return reader.open(project.repo, project.branch, pinnedSha);
   }
@@ -230,13 +236,15 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
     requireAssessment(need);
     const decision = decisionFor(project, need);
     requireThat(decision?.verdict === 'accepted', 409, '先确认需求符合当前规划。');
-    if (need.analysis?.sha === project.sha && need.analysis.decisionId === decision.id) return need.analysis;
+    if (!inventoryScope(project.repo) && need.analysis?.sha === project.sha && need.analysis.decisionId === decision.id) return need.analysis;
     const { problem, context, outcome, quotes } = need;
     const input = { problem, context, outcome, quotes };
-    const snapshot = await openSnapshot(project, project.sha);
+    const snapshot = await measureRepository(project.repo.name, () => openSnapshot(project, project.sha, need.work.accountId));
     let contextFiles;
     try {
-      contextFiles = await callModel(() => collectCode(snapshot, input, analysis));
+      contextFiles = await callModel(() => collectCode(snapshot, input, analysis, {
+        repo: project.repo, gitlab, accountId: need.work.accountId ?? project.repo.accountId,
+      }));
     } finally {
       await snapshot.close?.();
     }
@@ -255,7 +263,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
       return part;
     });
     need.analysis = { id: randomUUID(), sha: snapshot.sha, decisionId: decision.id, at: now(), summary: generated.summary,
-      coverage: contextFiles.coverage, files: contextFiles.files.map(file => file.path), parts };
+      coverage: { ...contextFiles.coverage, evidence: parts.reduce((n, part) => n + part.references.length, 0) }, files: contextFiles.files.map(file => file.path), parts };
     project.groupingHistory = [];
     return need.analysis;
   }
@@ -275,6 +283,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
           const project = read(projectId);
           const queued = project.needs.find(need => need.work?.status === 'queued');
           if (!queued) return;
+          const metrics = {};
           try {
             if (!decisionFor(project, queued)) {
               await mutate(() => read(projectId), queued.work.id + '/' + project.planId, 'classify/' + queued.id, async current => {
@@ -290,7 +299,11 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
               if (decision.verdict === 'accepted' && !current.repo) {
                 need.work.status = 'waiting-repository';
               } else {
-                if (decision.verdict === 'accepted') await analyze(current, need);
+                if (decision.verdict === 'accepted') {
+                  const previous = need.analysis;
+                  await measureAnalysis(metrics, () => analyze(current, need));
+                  if (need.analysis !== previous) need.analysis.metrics = metrics;
+                }
                 need.work.status = 'done';
               }
               return {};
@@ -301,6 +314,7 @@ export function createProjects({ github, deployKeys, analysis, storage }) {
             const need = find(latest.needs, queued.id);
             if (need.work.id !== queued.work.id) continue;
             need.work.status = 'failed';
+            if (metrics.startedAt) need.work.metrics = metrics;
             need.work.error = error instanceof HttpError ? error.message : '处理失败，请重试。';
             latest.revision += 1;
             save(latest);

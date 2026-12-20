@@ -160,6 +160,22 @@ function teamPanel(project, action) {
     button(iconLabel('copy', '复制项目链接'), async () => { await navigator.clipboard.writeText(location.href); show('已复制项目链接。'); }));
 }
 
+function analysisUsage(metrics) {
+  if (!metrics) return null;
+  const stages = { 'select-repositories': '选择仓库', 'select-files': '选择文件', 'select-related-files': '跨仓选择文件', analyze: '联合分析' };
+  const seconds = ms => (ms / 1000).toFixed(1) + ' 秒';
+  const tokens = value => value == null ? '未返回' : value.toLocaleString('zh-CN');
+  const usage = entry => '输入 ' + tokens(entry.inputTokens) + '（缓存 ' + tokens(entry.cachedTokens)
+    + '） · 输出 ' + tokens(entry.outputTokens) + '（推理 ' + tokens(entry.reasoningTokens) + '）';
+  return details('分析耗时 ' + seconds(metrics.durationMs) + ' · ' + tokens(metrics.totalTokens) + ' tokens',
+    muted(usage(metrics)),
+    muted('模型调用 ' + metrics.calls.length + ' 次 · ' + seconds(metrics.modelMs)
+      + ' · 费用' + (metrics.cost ? ' ' + metrics.cost.amount + ' ' + metrics.cost.currency : '未返回')),
+    ...metrics.repositories.map(r => muted('打开 ' + r.name + ' · ' + seconds(r.durationMs))),
+    ...metrics.calls.map((c, i) => muted((i + 1) + '. ' + stages[c.task] + (c.failed ? '（失败）' : '')
+      + ' · ' + c.model + ' · ' + seconds(c.durationMs) + ' · ' + usage(c))));
+}
+
 function codeLink(project, sha, ref) {
   if (ref.url) return ref.url;
   return 'https://github.com/' + project.repo.name.split('/').map(encodeURIComponent).join('/')
@@ -169,7 +185,7 @@ function codeLink(project, sha, ref) {
 
 function codeEvidence(project, sha, refs) {
   return refs.map(ref => details(ref.path + ' · ' + ref.start + '–' + ref.end,
-    el('a', { href: codeLink(project, sha, ref), target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '在 GitHub 打开固定版本')),
+    el('a', { href: codeLink(project, sha, ref), target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '打开仓库中的固定版本')),
     el('pre', {}, ref.excerpt)));
 }
 
@@ -299,13 +315,20 @@ async function openProject(path, installUrl) {
       field('裁定结果', el('select', { name: 'verdict' }, el('option', { value: 'accepted' }, '符合规划'),
         el('option', { value: 'rejected' }, '拒绝'))), field('理由', textarea('reason', '', { rows: 2 }))),
       failed && el('p', { className: 'error-text' }, need.work.error),
+      failed && analysisUsage(need.work.metrics),
       running && muted('正在处理，可刷新查看结果。'),
       need.work?.status === 'waiting-repository' && muted('等待连接仓库，接入后将自动分析此需求。'),
-      !running && (failed || !active || (project.repo && active.verdict === 'accepted' && !currentAnalysis))
+      !running && (failed || !active || (project.repo && active.verdict === 'accepted' && (!currentAnalysis || project.multiRepository)))
         && button(failed ? iconLabel('rotate-cw', '重试处理') : active ? iconLabel('refresh-cw', '刷新代码分析') : iconLabel('list-checks', '判断规划符合度'),
           () => action('process', { needId: need.id })),
       currentAnalysis && details('代码分析 · ' + analysis.parts.length + ' 项', muted(analysis.summary),
+        analysisUsage(analysis.metrics),
+        analysis.coverage.repositories && muted('候选仓 ' + analysis.coverage.candidateRepositories + ' 个 · 证据 ' + analysis.coverage.evidence + ' 处'),
         muted('读取 ' + analysis.coverage.filesRead + ' 个文件 · ' + analysis.sha.slice(0, 8)),
+        analysis.coverage.repositories && muted('已向模型提供 ' + analysis.coverage.pathsOffered + ' / ' + analysis.coverage.sourcePaths + ' 条文件路径'),
+        analysis.coverage.repositories?.length === 0 && muted('未匹配到相关业务仓库，需人工核实。'),
+        ...(analysis.coverage.repositories ?? []).map(repo => muted(repo.name + ' · ' + (repo.unavailable
+          ? '无法读取，未纳入分析' : repo.filesRead + ' 个文件 · ' + repo.branch + ' · ' + repo.sha.slice(0, 8)))),
         ...analysis.parts.map(part => el('div', { className: 'evidence' },
           row(el('strong', {}, part.title), badge(({ change: '待改动', satisfied: '已有能力', verify: '待核实' })[part.kind], part.kind)),
           identity('当前行为', part.current), identity('涉及的变化', part.change), muted(part.reason),

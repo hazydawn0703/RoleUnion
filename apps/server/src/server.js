@@ -43,11 +43,11 @@ const assets = {
   '/styles.css': ['text/css', new URL('styles.css', studio)],
 };
 
-export function createRoleUnionServer({ origin, github, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
+export function createRoleUnionServer({ origin, github, gitlab, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
   const feedbackAuth = createFeedbackAuth({ origin, studioPath, providers });
   const emailAuth = createEmailAuth({ dataDir: storage.baseDir, secret: sessionSecret, sendResetCode });
   const auth = createAuth({ secret: sessionSecret, origin, studioPath, github });
-  const projects = createProjects({ github, deployKeys, analysis: createAnalysis(model), storage });
+  const projects = createProjects({ github, gitlab, deployKeys, analysis: createAnalysis(model), storage });
   projects.resume();
   const publicPosts = new Map();
   const activeConversations = new Set();
