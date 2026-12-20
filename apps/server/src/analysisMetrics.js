@@ -30,6 +30,7 @@ export async function measureRepository(name, open) {
   try {
     const snapshot = await open();
     record.sha = snapshot.sha;
+    if (snapshot.cache) record.cache = snapshot.cache;
     return snapshot;
   } finally {
     record.durationMs = elapsed(start);
