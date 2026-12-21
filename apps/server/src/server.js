@@ -109,7 +109,13 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
       const path = url.pathname.slice((workspace ? workspacePath : studioPath).length);
       if (!workspace && method === 'GET' && path === '/') {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-          .end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RoleUnion Studio</title><main><h1>提交需求</h1><p>请打开项目团队提供的反馈链接，与小鲸对话。</p></main></html>');
+          .end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1"><title>RoleUnion Studio</title>
+            <link rel="stylesheet" href="./styles.css"><link rel="stylesheet" href="./submission.css">
+            <body class="submission-page"><main class="workspace login-layout">
+              <div class="login-stage" aria-hidden="true"><div class="portrait"></div></div>
+              <div class="login-controls"><h1>提交需求</h1><p>请打开项目团队提供的反馈链接，与小鲸对话。</p></div>
+            </main></body></html>`);
         return;
       }
       const shared = ['/ui.js', '/styles.css', '/lucide.css', '/lucide.woff2', '/brand-mark.png', '/favicon.ico'];

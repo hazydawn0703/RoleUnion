@@ -22,7 +22,19 @@ async function request(action, data) {
 }
 
 function field(label, name, props) {
-  return el('label', {}, el('span', {}, label), el('input', { name, required: true, ...props }));
+  const input = el('input', { id: name, name, required: true, ...props });
+  if (props.type !== 'password') return el('label', {}, el('span', {}, label), input);
+
+  const toggle = el('button', {
+    type: 'button', 'aria-controls': name, 'aria-label': '显示' + label,
+    onclick() {
+      const reveal = input.type === 'password';
+      input.type = reveal ? 'text' : 'password';
+      toggle.setAttribute('aria-label', (reveal ? '隐藏' : '显示') + label);
+      toggle.replaceChildren(icon(reveal ? 'eye-off' : 'eye'));
+    },
+  }, icon('eye'));
+  return el('div', { className: 'password-field' }, el('label', { htmlFor: name }, label, input), toggle);
 }
 
 function setBusy(value) {

@@ -70,7 +70,7 @@ async function openSubmission() {
     const active = messages.length > 0 || Boolean(attempt);
     const position = transcript.scrollTop;
     const wasFollowing = followLatest;
-    stage.update({ files, sentFiles, sending, composing: Boolean(draft.trim()), failed: Boolean(attempt && !sending), submitted: conversation?.submitted,
+    stage.update({ files, sentFiles, sending, failed: Boolean(attempt && !sending), submitted: conversation?.submitted,
       ready: conversation?.proposed.length, reply: messages.findLast(message => message.role === 'assistant')?.text });
     let history;
     const content = [];
@@ -134,10 +134,9 @@ async function openSubmission() {
           title: '添加截图 · 最多 5 张，每张最多 2 MiB', onclick: () => picker.click() }, icon('plus')),
         el('small', { id: 'attachment-help' }, (used + files.length) + '/5 张截图 · 每张最多 2 MiB'));
       const messageInput = textarea('message', draft, {
-        id: 'message', required: !files.length, rows: 2, maxLength: 4000, readOnly: sending,
+        id: 'message', required: !files.length, rows: 1, maxLength: 4000, readOnly: sending,
         oninput: event => {
           draft = event.target.value;
-          stage.setComposing(Boolean(draft.trim()));
           form.querySelector('button[type=submit]').disabled = sending || (!draft.trim() && !files.length);
         },
         onkeydown: event => {
@@ -147,7 +146,7 @@ async function openSubmission() {
             if (!sending && (draft.trim() || files.length)) form.requestSubmit();
           }
         },
-        placeholder: active ? '继续对话…' : '向小鲸描述你的问题…',
+        placeholder: active ? '继续对话…' : '向小鲸描述问题，或添加截图',
         'aria-label': active ? '继续输入消息' : '反馈内容',
       });
       const action = icon(sending ? 'loader-circle' : 'arrow-up');
