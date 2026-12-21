@@ -19,19 +19,6 @@ export function createWhaleStage(projectName, removeFile) {
   let timer;
   let state = {};
 
-  function updatePose() {
-    let pose = 'listening';
-    if (state.failed) pose = 'retry';
-    else if (state.submitted) pose = 'celebrating';
-    else if (timer) pose = 'touring';
-    else if (selected) pose = 'inspecting';
-    else if (state.sending) pose = 'thinking';
-    else if (state.composing) pose = 'writing';
-    else if (state.ready) pose = 'presenting';
-    else if (!state.reply) pose = 'welcoming';
-    actor.dataset.pose = pose;
-  }
-
   function stopTour() {
     clearTimeout(timer);
     timer = undefined;
@@ -55,7 +42,6 @@ export function createWhaleStage(projectName, removeFile) {
     const index = pictures.findIndex(item => item.file === selected);
     const gallery = index >= 0;
     scene.dataset.mode = gallery ? 'gallery' : 'conversation';
-    updatePose();
     const [symbol, label] = state.failed ? ['circle-alert', '等待重试'] : state.submitted ? ['circle-check', '反馈已提交']
       : timer ? ['scan-eye', '正在看图'] : state.sending ? ['ellipsis', '正在思考']
       : gallery ? ['images', '截图预览'] : state.ready ? ['list-checks', '等待确认'] : ['ear', '正在听'];
@@ -63,7 +49,7 @@ export function createWhaleStage(projectName, removeFile) {
     const line = state.failed ? '刚才没有发送成功，可以再试一次。'
       : gallery ? (timer ? '我在逐张查看截图…' : '正在查看截图')
       : state.sending ? '让我想一想…' : state.submitted ? '收到，你可以在这里查看处理结果。'
-      : state.reply || '你在哪个页面遇到了问题？可以告诉我，也可以给我看截图。';
+      : state.reply || '你在哪个页面遇到了问题？';
     if (speech.textContent !== line) speech.textContent = line;
     track.hidden = count.hidden = !gallery;
     reel.hidden = !pictures.length;
@@ -114,15 +100,9 @@ export function createWhaleStage(projectName, removeFile) {
     paint();
   }
 
-  function setComposing(composing) {
-    if (state.composing === composing) return;
-    state.composing = composing;
-    updatePose();
-  }
-
   function dispose() {
     stopTour();
     pictures.forEach(picture => URL.revokeObjectURL(picture.url));
   }
-  return { node, update, setComposing, dispose };
+  return { node, update, dispose };
 }
