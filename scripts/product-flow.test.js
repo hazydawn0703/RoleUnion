@@ -14,6 +14,7 @@ import { createLoginProviders } from '../apps/server/src/loginProviders.js';
 import { createModel } from '../apps/server/src/llmAccess.js';
 import { HttpError } from '../apps/server/src/http.js';
 import { investigate } from '../apps/server/src/interview.js';
+import { createAnalysis } from '../apps/server/src/analysis.js';
 
 const origin = 'http://localhost:8787';
 const workspace = '/workspace';
@@ -29,9 +30,29 @@ test('interview grounding accepts the visible Lucide action label', async () => 
     read: () => "button(iconLabel('copy', '复制需求链接'), copyInvite);",
   };
   const model = (_task, _instructions, { excerpts }) => excerpts.length
-    ? { reads: [], labels: ['copy', '复制需求链接', 'copyInvite'] }
-    : { reads: [{ path, line: 1 }], labels: [] };
-  assert.deepEqual(await investigate(model, snapshot, {}), ['复制需求链接']);
+    ? { reads: [], labels: ['copy', '复制需求链接', 'copyInvite'], findings: [
+      { behavior: 'admin-only', excerpt: 0, quote: 'not in source' },
+      { behavior: 'supported', excerpt: 7, quote: 'copyInvite' },
+    ] }
+    : { reads: [{ path, line: 1 }], labels: [], findings: [] };
+  assert.deepEqual(await investigate(model, snapshot, '复制链接'), { labels: ['复制需求链接'], behaviors: [] });
+});
+
+test('a lookup is optional, happens once and cannot leak repository failures', async () => {
+  const answer = { memory: 'export', reply: 'What happens when you try?', needs: [] };
+  let calls = 0;
+  const analysis = createAnalysis((task, instructions, data, schema) => {
+    assert.equal(task, 'clarify');
+    assert(!JSON.stringify(data).includes('private'));
+    calls++;
+    if (calls === 2) return schema.parse({ lookup: 'export' });
+    if (calls === 3) assert.equal(data.evidence, null);
+    assert.equal(schema.safeParse({ lookup: 'again' }).success, false);
+    return schema.parse(answer);
+  });
+  assert.deepEqual(await analysis.clarify([], ''), answer);
+  assert.deepEqual(await analysis.clarify([], '', async () => { throw Error('private'); }), answer);
+  assert.equal(calls, 3);
 });
 const changedFiles = ['src/orders.js', 'docs/roadmap.md'];
 const draftSections = {
@@ -60,15 +81,23 @@ function fakeModel(state) {
       assert(messages[1].content.slice(1).every(part => part.image_url.url.startsWith('data:image/png;base64,')));
       output = { observations: 'Export orders button shows an error.' };
     } else if (task === 'clarify') {
-      const contract = JSON.parse(messages[0].content.split('\n').at(-1));
+      const schema = JSON.parse(messages[0].content.split('\n').at(-1));
+      const contract = schema.anyOf?.[1] ?? schema;
       assert.deepEqual(contract.required, ['memory', 'reply', 'needs']);
       assert.equal(contract.properties.needs.items.properties.quotes.type, 'array');
       assert(contract.properties.needs.items.required.includes('acceptanceCriteria'));
-      assert.deepEqual(Object.keys(data).sort(), ['interfaceLabels', 'memory', 'messages']);
-      if (state.calls.includes('investigate-interface')) assert.deepEqual(data.interfaceLabels, ['Export orders']);
       const user = data.messages.at(-1).text;
+      if (user === refundRequest && schema.anyOf) {
+        assert.deepEqual(Object.keys(data).sort(), ['memory', 'messages']);
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ lookup: 'export orders' }) } }] });
+      }
+      if (user === refundRequest) {
+        assert.deepEqual(data.evidence, { behaviors: ['supported'], labels: ['Export orders'] });
+        assert(!JSON.stringify(data).includes('gross_total'));
+        assert.equal(data.action, 'export orders');
+      }
       output = user === refundRequest
-        ? { reply: 'What should the CSV show for a partially refunded order?', needs: [] }
+        ? { reply: 'Export orders is available. What should the CSV show for a partially refunded order?', needs: [] }
         : { reply: 'Please confirm the request and its acceptance criteria.', needs: [{
           kind: 'request', problem: user, context: 'Monthly reporting', outcome: 'Finish reporting',
           acceptanceCriteria: [{ scenario: 'Export orders for monthly reporting.', expectedResult: user }],
@@ -91,10 +120,11 @@ function fakeModel(state) {
           acceptanceCriteria: [{ scenario: 'Choose Export orders.', expectedResult: i ? 'The CSV includes refund lines.' : 'The CSV downloads successfully.' }],
         }));
       }
-    } else if (task === 'investigate-interface') {
+    } else if (task === 'investigate-behavior') {
       if (data.excerpts.length) assert.deepEqual(data.excerpts.map(item => item.path), ['src/orders.js']);
-      output = data.excerpts.length ? { reads: [], labels: ['Export orders', 'gross_total', 'Unobserved'] }
-        : { reads: [{ path: 'src/orders.js', line: 1 }, { path: '.env', line: 1 }], labels: [] };
+      output = data.excerpts.length ? { reads: [], labels: ['Export orders', 'gross_total', 'Unobserved'],
+        findings: [{ behavior: 'supported', excerpt: 0, quote: 'return ["order_id", "gross_total"];' }] }
+        : { reads: [{ path: 'src/orders.js', line: 1 }, { path: '.env', line: 1 }], labels: [], findings: [] };
     } else if (task === 'classify') {
       assert(data.plans.length);
       const problem = data.need.problem;
@@ -144,7 +174,7 @@ function fakeModel(state) {
 
 test('GitHub project, conversation clarification, planning gate, code evidence, grouping and PRD decisions', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'roleunion-test-'));
-  const state = { sha: 'a'.repeat(40), calls: [], blocked: false, policy: repoPolicy, pulls: [], pullFiles: new Map() };
+  const state = { sha: 'a'.repeat(40), calls: [], opens: 0, blocked: false, policy: repoPolicy, pulls: [], pullFiles: new Map() };
   const git = {
     draftPull: async (_repo, input) => {
       const previous = state.pulls.find(pull => pull.branch === input.branch);
@@ -164,6 +194,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     account: async (_user, login) => ({ id: login, login }),
     repositories: async user => ['tech', 'owner', 'editor'].includes(user.id) ? [repo] : [],
     open: async (_repo, _branch, pinned) => {
+      state.opens++;
       if (state.blocked) throw new HttpError(503, 'GitHub access revoked.');
       const merged = state.pulls.find(pull => pull.mergeSha && pull.mergeSha === pinned);
       const files = new Map([[changedFiles[0], code], [changedFiles[1], state.policy]]);
@@ -342,7 +373,9 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       const { id } = await feedback(invite + '/conversations', { body: { userId: 'password:participant@example.org' }, expected: 201 });
       const thread = invite + '/conversations/' + id;
       if (followup) {
+        const before = state.opens;
         await feedback(thread + '/message', { body: { message: refundRequest } });
+        assert.equal(state.opens, before + 1);
         const incomplete = await feedback(thread);
         assert.equal(incomplete.proposed.length, 0);
         assert.match(incomplete.messages.at(-1).text, /What should the CSV show/);
@@ -545,8 +578,10 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6WsAAAAASUVORK5CYII=';
     await send('Wrong format', ['data:image/png;base64,dGVzdA=='], 422);
     await send('Too many', Array(6).fill(png), 422);
+    const opens = state.opens;
     await send('Remember the export page');
     for (let i = 0; i < 15; i++) await send('Follow-up ' + i);
+    assert.equal(state.opens, opens);
     await new Promise(resolve => server.close(resolve));
     await start();
     author = await emailLogin('participant@example.org');

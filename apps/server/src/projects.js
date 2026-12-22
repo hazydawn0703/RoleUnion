@@ -424,13 +424,17 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
           Object.assign(userMessage, { observations, imageCount: images.length });
         }
         const history = [...conversation.messages.slice(-4), userMessage];
-        const snapshot = project.repo ? await openSnapshot(project, project.sha) : null;
-        let result;
-        try {
-          result = await callModel(() => analysis.clarify(history, snapshot, conversation.memory));
-        } finally {
-          await snapshot?.close?.();
-        }
+        const lookup = project.repo ? async action => {
+          const snapshot = await openSnapshot(project, project.sha);
+          try {
+            return await analysis.investigate(snapshot, action, {
+              repo: project.repo, gitlab, accountId: project.repo.accountId,
+            });
+          } finally {
+            await snapshot.close?.();
+          }
+        } : null;
+        const result = await callModel(() => analysis.clarify(history, conversation.memory, lookup));
         const original = [...conversation.messages, userMessage].filter(item => item.role === 'user');
         requireThat(result.needs.every(need => [...need.quotes, need.assessment.impact.quote, need.assessment.frequency.quote]
           .every(quote => original.some(item => item.text.includes(quote)))),
