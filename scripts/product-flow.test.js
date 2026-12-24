@@ -138,6 +138,13 @@ function fakeModel(state) {
         output = { verdict: 'rejected', reason: 'Lacks documented priority.',
           evidence: [{ index: 0, quote: 'The plan explicitly rejects accessibility.' }] };
       }
+    } else if (task === 'match-goals') {
+      output = { matches: data.goals.map(g => ({ goalId: g.goalId, standardId: g.standards[0].id,
+        quote: data.need.quotes[0], reason: 'Reconcile refunds.' })), peers: data.peers.map(peer => ({
+        needId: peer.id, quote: data.need.quotes[0], peerQuote: peer.quotes[0],
+      })), reason: 'Reconciliation', suggestGoal: null };
+    } else if (task === 'assess-goal') {
+      output = { text: 'Review the refund workflow.' };
     } else if (task === 'verify-rejection') {
       output = { confirmed: true, reason: 'Explicit exclusion.' };
     } else if (task === 'select-files') {
@@ -367,7 +374,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await api('/projects', { cookie: participant, expected: 401 });
     assert.equal((await request(invite, { headers: { cookie: participant } })).status, 200);
     const feedback = (path, options) => api(path, { cookie: participant, ...options });
-    assert.deepEqual(await feedback(invite), { name: 'Store', userId: 'password:participant@example.org', login: 'participant@example.org', latest: null });
+    assert.deepEqual(await feedback(invite), { name: 'Store', userId: 'password:participant@example.org', login: 'participant@example.org', latest: null, followups: [] });
 
     async function submit(text, followup = false) {
       const { id } = await feedback(invite + '/conversations', { body: { userId: 'password:participant@example.org' }, expected: 201 });
@@ -404,7 +411,28 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       assert.fail('Timed out waiting for pipeline');
     }
     const a = await submit(refundAnswer, true);
+    const pool = await when(p => p.needs[0]?.work.status === 'done');
+    assert(pool.needs[0].opportunity && !pool.needs[0].analysis);
+    assert(!state.calls.includes('select-files'));
+    const goal = { title: 'Faster reconciliation', deadline: '2025-12-01',
+      standards: [{ type: 'metric', name: 'Time', unit: 'minutes', operator: '<=', target: 10 }] };
+    await act('save-goal', { ...goal, revision: pool.revision, standards: [] }, 422);
+    await act('save-goal', { ...goal, revision: pool.revision });
     const waiting = await when(p => p.needs[0]?.work.status === 'done');
+    assert.equal(waiting.needs[0].link.primary, waiting.goals[0].id);
+    const link = async mode => act('link-goal', { mode, needId: waiting.needs[0].id,
+      reason: 'Revisit finance', revision: (await get()).revision });
+    await link('pool');
+    await when(p => p.needs[0].opportunity && p.needs[0].work.status === 'done');
+    await act('process', { needId: waiting.needs[0].id });
+    const locked = await when(p => p.needs[0].work.status === 'done');
+    assert.equal(locked.candidates.length, 0);
+    assert.equal(locked.needs[0].link.mode, 'pool');
+    await link('extract');
+    const extracted = await when(p => p.candidates.length && p.needs[0].work.status === 'done');
+    await act('draft', { revision: (await get()).revision, candidates: [extracted.candidates[0].id], rationale: 'Unassigned' }, 409);
+    await link('auto');
+    await when(p => p.needs[0].link?.primary && p.needs[0].work.status === 'done');
     assert.equal(waiting.needs[0].decisions[0].verdict, 'accepted');
     assert(waiting.needs[0].analysis);
     assert(state.calls.includes('select-files'));
@@ -419,6 +447,10 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await memberAction(editor, 'accept-invite', {});
     assert.deepEqual(Object.keys(await api(path, { cookie: tech })).sort(), ['id','name','repo','branch','sha','role','revision'].sort());
     await memberAction(tech, 'refresh', {}, 403);
+    const secondary = { title: 'Less rework', deadline: '2025-12-01', revision: (await get()).revision,
+      standards: [{ type: 'observation', name: 'CSV', expected: 'No manual corrections' }] };
+    await memberAction(editor, 'save-goal', secondary, 403);
+    await act('save-goal', secondary);
     await memberAction(tech, 'edit-project', create, 403);
     const edit = { name: 'Finance', sources: [{ ...create.sources[0], title: 'Finance priorities' }], revision: (await get()).revision };
     await memberAction(editor, 'edit-project', edit);
@@ -469,10 +501,12 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(first.analysis.coverage.evidence, 2);
     assert.match(first.analysis.parts[0].references[0].excerpt, /gross_total/);
 
+    assert.equal(first.link.related[0], project.goals[1].id);
+    assert.equal(Object.values(project.peers).length, 1);
     const [left, right] = project.candidates;
     const part = right.parts[0].part;
     assert.equal(part.suggestedMerge, left.id);
-    const discarded = await act('draft', { candidates: [right.id] });
+    const discarded = await act('draft', { revision: (await get()).revision, rationale: 'Refunds first', candidates: [right.id] });
     await act('regroup', { from: right.id, target: left.id, partId: part.id });
     assert.equal((await get()).candidates[0].parts.length, 2);
     assert(!(await get()).drafts.some(d => d.id === discarded.id));
@@ -483,11 +517,11 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.notEqual(singleton.id, left.id);
     await act('undo-group', {});
 
-    const draft = await memberAction(editor, 'draft', { candidates: [left.id] });
+    const draft = await memberAction(editor, 'draft', { revision: (await get()).revision, rationale: 'Refunds first', candidates: [left.id] });
     const edited = await act('edit-draft', { draftId: draft.id, versionId: draft.versionId,
       sections: { ...draftSections, scope: 'Refund lines only' } });
     await act('decide-draft', { draftId: draft.id, versionId: edited.versionId, verdict: 'returned', reason: 'Clarify scope.' });
-    const regenerated = await act('draft', { draftId: draft.id, candidates: [left.id] });
+    const regenerated = await act('draft', { revision: (await get()).revision, draftId: draft.id, rationale: 'Refunds first', candidates: [left.id] });
     const versions = (await get()).drafts.find(item => item.id === draft.id).versions;
     for (const version of [versions[0], versions.at(-1)]) {
       assert.equal(version.sections.acceptance,
@@ -502,6 +536,13 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await act('set-implementation', { ...statusUpdate, revision: 0, release: 'https://example.com/releases/1' }, 409);
     await act('set-implementation', { ...statusUpdate, release: 'https://example.com/releases/1' });
     assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '已上线');
+    await act('set-implementation', { ...statusUpdate, revision: (await get()).revision, release: 'https://example.com/releases/1' });
+    const pending = (await feedback(invite)).followups;
+    assert.equal(pending.length, 1);
+    assert.deepEqual(Object.keys(pending[0]).sort(), ['conversationId','criteria','id','problem']);
+    assert.equal((await get()).followups.length, 1);
+    assert.equal((await get()).followups[0].versions.length, 2);
+    assert.equal((await get()).needs[1].implementationStatus, '待开发');
     await act('invite-member', { login: 'tech', role: 'connector' });
     await memberAction(tech, 'accept-invite', {});
     const spec = { path: 'RoleUnion/specs/orders.md', content: '# Orders\n\n## 行为\n\nFinance can export.\n\n## 验收场景\n\nExports contain net totals.' };
@@ -514,6 +555,8 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() })).mode, 'full');
     const version = await mcp(cookie, 'read_approved_prd', { projectId: id, draftId: draft.id, versionId: regenerated.versionId });
     assert.equal(version.versionId, regenerated.versionId);
+    assert.deepEqual(version.goals.map(g => g.primary), [true, false]);
+    assert.equal(version.rationale, 'Refunds first');
     const changeInput = { projectId: id, confirmed: true, baseSha: state.sha, draftId: draft.id,
       versionId: version.versionId, specifications: [spec], design: 'Use the net total at export.', tasks: ['Test order export'] };
     const change = await mcp(cookie, 'start_engineering_change', { ...changeInput, requestId: randomUUID() });
@@ -532,7 +575,15 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(delivery.changes[0].pull.state, 'merged');
     assert(delivery.releases.some(release => release.needId === first.id));
 
-    const outdated = await act('draft', { candidates: [left.id] });
+    const reused = await act('draft', { revision: (await get()).revision, rationale: 'Refunds first', candidates: [left.id] });
+    assert(reused.shared);
+    assert.equal(reused.id, draft.id);
+    await link('pool');
+    await when(p => p.needs[0].work.status === 'done');
+    await link('auto');
+    await when(p => p.needs[0].work.status === 'done');
+    const outdated = await act('draft', { revision: (await get()).revision, rationale: 'Refunds first', candidates: [left.id] });
+    await act('decide-draft', { draftId: outdated.id, versionId: outdated.versionId, verdict: 'accepted', reason: 'Duplicate' }, 409);
     state.sha = 'b'.repeat(40);
     await act('refresh', {});
     assert.equal((await get()).planId, project.planId);
@@ -562,6 +613,32 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await passwordRequest('participant@example.org', 'different-password')).status, 401);
     let author = await emailLogin('participant@example.org');
     const visitor = await emailLogin('visitor@example.org');
+    const respond = invite + '/conversations/' + a + '/respond';
+    const reply = { followupId: pending[0].id, result: '仍未解决', note: 'Manual corrections required' };
+    assert.equal((await api(invite, { cookie: visitor })).followups.length, 0);
+    await api(respond, { cookie: visitor, body: reply, expected: 404 });
+    const responseKey = randomUUID();
+    await api(respond, { cookie: author, body: reply, key: responseKey });
+    await api(respond, { cookie: author, body: reply, key: responseKey });
+    await api(respond, { cookie: author, body: reply, expected: 409 });
+    assert.equal((await api(invite, { cookie: author })).followups.length, 0);
+    const target = (await get()).goals[0];
+    const ref = { goalId: target.id, versionId: target.review.version.id };
+    const metric = { ...ref, standardId: target.review.version.standards[0].id, value: 8, source: 'Team report',
+      start: '2025-11-01', end: '2025-11-30', revision: (await get()).revision };
+    await act('record-evidence', metric);
+    await act('record-evidence', metric, 409);
+    const overview = await get();
+    assert(overview.goals[0].review.evidence[0].met);
+    assert(overview.goals[0].review.events.includes('观察期结束'));
+    assert(overview.goals[0].review.events.includes('指标与回访需交叉核对'));
+    assert.equal(overview.goals[1].review.responses.length, 1);
+    await act('assess-goal', { ...ref, revision: overview.revision });
+    await act('review-goal', { ...ref, revision: (await get()).revision, decision: '继续投入', reason: 'Missing lines', next: 'Fix tax' });
+    const reviewed = await get();
+    assert.deepEqual(reviewed.goals[0].review.events, []);
+    assert.match(reviewed.goals[0].reviews[0].analysis, /refund/);
+    assert(reviewed.goals[1].review.events.length);
     const createKey = randomUUID();
     const conversations = invite + '/conversations';
     await api(conversations, { cookie: visitor, body: { userId: 'password:participant@example.org' }, expected: 409 });
@@ -626,7 +703,7 @@ test('Feishu and WeCom sign in to the original feedback project with isolated id
   const inviteId = randomUUID();
   const project = '/submit/' + id + '/' + inviteId;
   storage.saveProject('discovery', { id, workspace_id: 'discovery', name: 'Store', invite: inviteId,
-    conversations: [], needs: [], operations: {}, revision: 0 });
+    followups: [], conversations: [], needs: [], operations: {}, revision: 0 });
 
   const config = { feishu: { appId: 'cli-test', appSecret: 'feishu-secret' },
     wecom: { corpId: 'ww-test', agentId: '1000002', secret: 'wecom-secret' } };

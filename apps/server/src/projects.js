@@ -8,6 +8,9 @@ import { HttpError, requireThat } from './http.js';
 import { changeInput, proposeChange, proposeTakeover, refreshPull, takeoverInput } from './governance.js';
 
 import { messageInput } from './screenshots.js';
+import { activeLink, canAnalyze, saveGoal, goalSnapshot, goalFor, manualLink, recordEvidence,
+  recordReview, reviewData, pendingFollowups, registerFollowup, answerFollowup } from './goals.js';
+import { accepted, changePeer, matchNeed } from './opportunities.js';
 
 const workspace = 'discovery';
 const id = z.uuid();
@@ -37,7 +40,7 @@ function activeCandidates(project) {
   if (!project.repo) return [];
   const byPart = new Map();
   for (const need of project.needs) {
-    if (!hasAssessment(need) || decisionFor(project, need)?.verdict !== 'accepted'
+    if (!hasAssessment(need) || !canAnalyze(project, need) || decisionFor(project, need)?.verdict !== 'accepted'
       || need.analysis?.sha !== project.sha || need.analysis.decisionId !== decisionFor(project, need).id) continue;
     for (const part of need.analysis.parts) {
       if (part.kind === 'change') byPart.set(part.id, { need, part });
@@ -54,7 +57,7 @@ function activeCandidates(project) {
   return candidates;
 }
 
-function draftContext(project, candidateIds) {
+function draftContext(project, candidateIds, primary) {
   const active = activeCandidates(project);
   const selected = candidateIds.map(id => find(active, id, '改动已变化，请重新选择。'));
   const parts = selected.flatMap(candidate => candidate.parts.map(({ need, part }) => ({
@@ -69,13 +72,15 @@ function draftContext(project, candidateIds) {
     assessment: need.assessment,
     priorityScore: requirementView(project, need).priorityScore,
     planning: decisionFor(project, need),
+    link: activeLink(project, need),
     part,
   })));
   const needIds = new Set(parts.map(part => part.needId));
   const unresolved = project.needs.filter(need => needIds.has(need.id))
     .flatMap(need => need.analysis.parts.filter(part => part.kind === 'verify')
       .map(part => ({ needId: need.id, title: part.title, reason: part.reason, references: part.references })));
-  return { parts, unresolved, planId: project.planId, sha: project.sha, candidateIds };
+  return { parts, unresolved, planId: project.planId, sha: project.sha, candidateIds,
+    goals: goalSnapshot(project, parts, primary) };
 }
 
 function publicConversation(conversation, project) {
@@ -149,7 +154,10 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
     const summary = { id, name, repo, branch, sha, role, revision: project.revision, takeover: project.takeover, changes: project.changes };
     if (role === 'connector') return summary;
     return { ...summary, ...rest, multiRepository: Boolean(inventoryScope(repo)),
-      needs: project.needs.map(need => requirementView(project, need)),
+      goals: project.goals.map(goal => ({ ...goal, review: reviewData(project, goal) })),
+      needs: project.needs.map(need => ({ ...requirementView(project, need),
+        link: accepted(project, need) ? activeLink(project, need) : null,
+        opportunity: accepted(project, need) && !activeLink(project, need)?.primary })),
       drafts: project.drafts.map(draft => ({ ...draft, versions: draft.versions.map(version => ({ ...version,
         blocked: version.context.parts.some(item => !hasAssessment(item) || !hasAssessment(find(project.needs, item.needId))),
       })) })),
@@ -291,15 +299,25 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
                 return {};
               });
             }
+            await mutate(() => read(projectId), queued.work.id + '/match/' + project.planId, 'match/' + queued.id, async current => {
+              const need = find(current.needs, queued.id);
+              requireThat(need.work.id === queued.work.id, 409, '任务已更新。');
+              if (accepted(current, need)) {
+                await matchNeed(current, need, data => callModel(() => analysis.matchGoals(data)), queue);
+              }
+              return {};
+            });
             await mutate(() => read(projectId), queued.work.id, 'process/' + queued.id, async current => {
               const need = find(current.needs, queued.id);
               requireAssessment(need);
               const decision = decisionFor(current, need);
               requireThat(decision, 409, '规划已更新。');
-              if (decision.verdict === 'accepted' && !current.repo) {
+              requireThat(need.work.id === queued.work.id, 409, '任务已更新。');
+              const eligible = decision.verdict === 'accepted' && canAnalyze(current, need);
+              if (eligible && !current.repo) {
                 need.work.status = 'waiting-repository';
               } else {
-                if (decision.verdict === 'accepted') {
+                if (eligible) {
                   const previous = need.analysis;
                   await measureAnalysis(metrics, () => analyze(current, need));
                   if (need.analysis !== previous) need.analysis.metrics = metrics;
@@ -369,6 +387,8 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       const project = accessible(user, projectId, ['owner', 'editor']);
       const version = acceptedVersion(project, draftId, versionId);
       return { draftId, versionId, sections: version.sections, baseSha: version.context.sha,
+        goals: version.context.goals.map(({ goalId, title, primary }) => ({ goalId, title, primary })),
+        rationale: version.rationale,
         needIds: [...new Set(version.context.parts.map(item => item.needId))] };
     },
     approvedDrafts(user, projectId) {
@@ -388,7 +408,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       const { name, sources, repository } = z.object({ name: short, sources: sourcesSchema, repository: repoInput }).strict().parse(input);
       const project = { id: key, workspace_id: workspace, owner: user.id, name, repo: null, branch: null, members: [],
         invite: randomUUID(), operations: {}, revision: 0, plans: [], conversations: [], needs: [],
-        grouping: {}, groupingHistory: [], drafts: [] };
+        grouping: {}, groupingHistory: [], drafts: [], goals: [], peers: {}, followups: [] };
       project.sources = sources;
       await connectRepository(project, user, repository);
       const latest = storage.getProject(workspace, key);
@@ -398,8 +418,14 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
     },
     publicInfo(user, projectId, invite) {
       const project = invited(projectId, invite);
-      return { name: project.name, userId: user.id, login: user.login,
+      return { name: project.name, userId: user.id, login: user.login, followups: pendingFollowups(project, user.id),
         latest: project.conversations.findLast(c => c.userId === user.id)?.id ?? null };
+    },
+    respond(userId, projectId, invite, conversationId, body, key) {
+      return mutate(() => invited(projectId, invite), 'submitter/' + userId + '/' + key, 'respond/' + conversationId, project => {
+        ownedConversation(project, userId, conversationId);
+        return answerFollowup(project, userId, conversationId, body);
+      });
     },
     conversation(userId, projectId, invite, conversationId) {
       const project = invited(projectId, invite);
@@ -459,6 +485,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
             (project.bugs ??= []).push(item);
           } else {
             item.decisions = [];
+            item.links = [];
             queue(item);
             project.needs.push(item);
           }
@@ -481,6 +508,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         return { id: projectId };
       }
       const roles = { 'invite-member': ['owner'], 'remove-member': ['owner'],
+        'save-goal': ['owner'], 'review-goal': ['owner'],
         'disconnect-repository': ['owner', 'connector'],
         'takeover': ['owner', 'connector'], 'refresh-delivery': ['owner', 'editor', 'connector'],
         'accept-invite': ['invited', 'editor', 'connector'], 'connect-repository': ['owner', 'connector'] };
@@ -500,7 +528,42 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       let result;
       try {
         result = await mutate(load, user.id + '/' + key, command, async project => {
+          if (['save-goal', 'link-goal', 'link-peer', 'record-evidence', 'assess-goal', 'review-goal'].includes(command)) {
+            requireThat(body.revision === project.revision, 409, '项目已更新，请刷新后核对证据。');
+          }
           switch (command) {
+            case 'save-goal': {
+              const goal = saveGoal(project, body, user.id);
+              project.needs.filter(n => {
+                const link = n.links.at(-1);
+                return accepted(project, n) && (!link || link.by === 'model' || link.mode === 'auto') &&
+                  (!activeLink(project, n)?.primary || link.related.includes(goal.id));
+              }).forEach(queue);
+              return { id: goal.id };
+            }
+            case 'link-goal': {
+              requireThat(body.mode !== 'extract' || project.owner === user.id, 403, '仅项目负责人可提取机会评估。');
+              const need = manualLink(project, body, user.id);
+              queue(need);
+              return {};
+            }
+            case 'link-peer':
+              changePeer(project, body, user.id);
+              return {};
+            case 'record-evidence':
+              recordEvidence(goalFor(project, body), body, user.id);
+              return {};
+            case 'assess-goal': {
+              const goal = goalFor(project, body);
+              const text = await callModel(() => analysis.assessGoal(reviewData(project, goal)));
+              goal.analysis = { text, revision: project.revision + 1, at: now() };
+              return {};
+            }
+            case 'review-goal': {
+              const goal = goalFor(project, body);
+              recordReview(project, goal, body, user.id);
+              return {};
+            }
             case 'takeover': {
               const input = z.object(takeoverInput).strict().parse(body);
               await requireRepositoryWriter(user, project);
@@ -572,10 +635,12 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               const input = z.object({ needId: id, revision: z.int().nonnegative(), status: z.enum(implementationStatuses),
                 reason: short, release: z.string().trim().max(1000) }).parse(body);
               requireThat(input.revision === project.revision, 409, '项目已更新，请刷新后重试。');
-              requireThat(input.status !== '已上线' || /^https:\/\/\S+$/.test(input.release), 422, '已上线需求必须填写 HTTPS 发布或部署验证链接。');
+              requireThat(input.status !== '已上线' || z.url({ protocol: /^https$/ }).safeParse(input.release).success,
+                422, '已上线需求必须填写 HTTPS 发布或部署验证链接。');
               const need = find(project.needs, input.needId);
               requireAssessment(need);
-              need.implementation = { status: input.status, reason: input.reason, release: input.release, by: user.id, at: now() };
+              const followupId = input.status === '已上线' ? registerFollowup(project, need, input.release) : null;
+              need.implementation = { status: input.status, reason: input.reason, release: input.release, followupId, by: user.id, at: now() };
               (need.implementationHistory ??= []).push(need.implementation);
               return {};
             }
@@ -628,8 +693,8 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               const need = find(project.needs, input.needId);
               requireAssessment(need);
               const current = decisionFor(project, need);
-              requireThat(current?.verdict === 'review' && current.id === input.decisionId, 409, '规划裁定已变化。');
-              const decision = { ...current, id: randomUUID(), verdict: input.verdict, reason: input.reason,
+              requireThat(current?.id === input.decisionId, 409, '规划裁定已变化。');
+              const decision = { planId: current.planId, evidence: [], id: randomUUID(), verdict: input.verdict, reason: input.reason,
                 priorDecisionId: current.id, by: user.id, at: now() };
               need.decisions.push(decision);
               if (decision.verdict === 'accepted') queue(need);
@@ -656,8 +721,21 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               return {};
             }
             case 'draft': {
-              const input = z.object({ candidates: z.array(id).min(1).max(12), draftId: id.optional() }).parse(body);
-              const context = draftContext(project, [...new Set(input.candidates)]);
+              const input = z.object({ candidates: z.array(id).min(1).max(12), draftId: id.optional(),
+                primary: id.optional(), revision: z.int().nonnegative(), rationale: multiline }).parse(body);
+              requireThat(input.revision === project.revision, 409, '候选或目标已变化，请刷新并重新选择。');
+              const context = draftContext(project, [...new Set(input.candidates)], input.primary);
+              const rationale = input.rationale;
+              const selected = new Set(context.parts.map(p => p.id));
+              const shared = project.drafts.find(draft => {
+                if (draft.id === input.draftId) return false;
+                const latest = draft.versions.at(-1);
+                if (draft.decisions.some(d => d.versionId === latest.id && d.verdict !== 'accepted')) return false;
+                return latest.context.parts.length === selected.size && latest.context.parts.every(p => selected.has(p.id))
+                  && digest(latest.context.goals) === digest(context.goals)
+                  && latest.context.parts.every(p => context.parts.some(part => part.id === p.id && part.link.id === p.link.id));
+              });
+              if (shared) return { id: shared.id, versionId: shared.versions.at(-1).id, shared: true };
               const needs = new Map(context.parts.map(part => [part.needId, part]));
               const acceptance = [...needs.values()].map(({ problem, acceptanceCriteria: criteria }) => {
                 requireThat(acceptanceCriteria.safeParse(criteria).success, 409, '所选改动包含没有已确认交付标准的需求。');
@@ -669,10 +747,10 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
                 : { id: randomUUID(), versions: [], decisions: [] };
               requireThat(draft.decisions.at(-1)?.verdict !== 'accepted', 409, '已采纳的 PRD 可导出，也可以另建草案。');
               const last = draft.versions.at(-1);
-              const generated = await callModel(() => analysis.draft({ ...context,
+              const generated = await callModel(() => analysis.draft({ ...context, rationale,
                 prior: last?.sections, decision: draft.decisions.at(-1) }));
               const sections = { ...generated, acceptance };
-              const version = { id: randomUUID(), at: now(), sections, context };
+              const version = { id: randomUUID(), at: now(), by: user.id, sections, context, rationale };
               draft.versions.push(version);
               if (!input.draftId) project.drafts.push(draft);
               return { id: draft.id, versionId: version.id };
@@ -684,6 +762,12 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               const version = draft.versions.at(-1);
               for (const item of version.context.parts) { requireAssessment(item); requireAssessment(find(project.needs, item.needId)); }
               requireThat(version.id === input.versionId && !draft.decisions.some(item => item.versionId === version.id), 409, '该版本已被编辑或评审。');
+              if (command === 'edit-draft' || body.verdict === 'accepted') {
+                const available = new Set(activeCandidates(project).map(c => c.id));
+                requireThat(version.context.candidateIds.every(id => available.has(id)), 409, '改动已更新，请重新生成。');
+                const current = draftContext(project, version.context.candidateIds, version.context.goals[0].goalId);
+                requireThat(digest(current) === digest(version.context), 409, '目标、规划、代码或改动已更新，请重新生成。');
+              }
               if (command === 'edit-draft') {
                 const next = { ...version, id: randomUUID(), at: now(), sections: draftSections.parse(body.sections) };
                 draft.versions.push(next);
@@ -691,11 +775,9 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               }
               const decision = z.object({ verdict: z.enum(['accepted', 'returned', 'rejected']), reason: multiline }).parse(body);
               if (decision.verdict === 'accepted') {
-                const candidates = new Set(activeCandidates(project).map(candidate => candidate.id));
-                requireThat(version.context.candidateIds.every(id => candidates.has(id)),
-                  409, '规划、代码或改动已更新，请重新生成草案再采纳。');
-                const current = draftContext(project, version.context.candidateIds);
-                requireThat(digest(current) === digest(version.context), 409, '规划、代码或改动已更新，请重新生成草案再采纳。');
+                const parts = new Set(version.context.parts.map(p => p.id));
+                requireThat(!project.drafts.some(other => other.decisions.at(-1)?.verdict === 'accepted' &&
+                  other.versions.at(-1).context.parts.some(p => parts.has(p.id))), 409, '所选改动已纳入其他已采纳 PRD。');
               }
               draft.decisions.push({ ...decision, versionId: version.id, by: user.id, at: now() });
               return { id: draft.id };
@@ -713,7 +795,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
           if (current.needs.some(n => n.work?.status === 'queued')) runQueue(projectId);
         }
       }
-      if (['complete-assessment', 'process', 'decide-fit', 'connect-repository', 'refresh', 'edit-project'].includes(command)) runQueue(projectId);
+      if (['save-goal', 'link-goal', 'complete-assessment', 'process', 'decide-fit', 'connect-repository', 'refresh', 'edit-project'].includes(command)) runQueue(projectId);
       return result;
     },
   };
