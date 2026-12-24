@@ -61,13 +61,16 @@ async function openSubmission() {
   }).observe(transcript);
 
   async function update() {
-    if (id) conversation = await api(path + '/conversations/' + id);
+    if (id) {
+      conversation = await api(path + '/conversations/' + id);
+      if (conversation.submitted) info.followups = (await api(path)).followups;
+    }
     view();
   }
 
   function view() {
     const messages = conversation?.messages || [];
-    const active = messages.length > 0 || Boolean(attempt);
+    const active = messages.length > 0 || Boolean(attempt) || info.followups.length > 0;
     const position = transcript.scrollTop;
     const wasFollowing = followLatest;
     stage.update({ files, sentFiles, sending, failed: Boolean(attempt && !sending), submitted: conversation?.submitted,
@@ -192,6 +195,20 @@ async function openSubmission() {
       sendButton.title = sending ? '正在发送' : '发送消息 · Enter 发送，Shift+Enter 换行';
       form.className = 'composer';
       composer = form;
+    }
+    for (const f of info.followups) {
+      content.push(block(el('h2', {}, '小鲸回访'), el('strong', {}, f.problem),
+        muted('这项改动已经上线。现在能完成你当时想做的事了吗？'),
+        f.criteria.map(c => identity(c.scenario, c.expectedResult)),
+        submit('提交回访', async data => {
+          await api(path + '/conversations/' + f.conversationId + '/respond', { followupId: f.id, ...Object.fromEntries(data) });
+          info.followups = info.followups.filter(item => item.id !== f.id);
+          view();
+          show('谢谢，回答已提交给项目团队。');
+        }, el('select', { name: 'result', required: true, 'aria-label': '使用结果' },
+          el('option', { value: '' }, '请选择实际使用结果'),
+          ['已解决', '部分解决', '仍未解决', '尚未试用'].map(result => el('option', { value: result }, result))),
+        textarea('note', '', { rows: 2, required: false, maxLength: 2000, placeholder: '补充实际情况（选填）' }))));
     }
     desk.classList.toggle('ongoing', active);
     transcript.hidden = !active;

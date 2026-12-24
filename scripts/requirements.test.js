@@ -3,6 +3,9 @@ import test from 'node:test';
 import { priorityScore, assessmentSchema, implementationStatus, removeUnreviewedDrafts } from '../apps/server/src/requirements.js';
 import { createGitHub, usableSource } from '../apps/server/src/github.js';
 import { createProjects } from '../apps/server/src/projects.js';
+import { activeLink, current, goalSnapshot, manualLink, recordEvidence, recordReview, registerFollowup,
+  pendingFollowups, reviewData, saveGoal } from '../apps/server/src/goals.js';
+import { matchNeed } from '../apps/server/src/opportunities.js';
 import { validateChange } from '../apps/server/src/spec-validation.mjs';
 import { FileStorage } from '../packages/storage/src/fileStorage.js';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +13,83 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+
+function decisionProject() {
+  const planId = randomUUID();
+  const conversationId = randomUUID();
+  const need = { id: randomUUID(), conversationId, quotes: ['Cannot configure the store'],
+    links: [], decisions: [{ id: randomUUID(), planId, verdict: 'accepted' }] };
+  const project = { revision: 0, goals: [], planId, peers: {}, drafts: [], needs: [need], followups: [],
+    conversations: [{ id: conversationId, userId: 'author' }] };
+  const input = { title: 'Self-service', deadline: '2099-01-01', standards: [
+    { type: 'observation', name: 'Setup', expected: 'Without assistance' },
+    { type: 'metric', name: 'Completion', unit: '%', target: 75, operator: '>=' },
+  ] };
+  const goal = saveGoal(project, input, 'owner');
+  return { project, need, input, goal };
+}
+
+test('goal matches require a local standard and verbatim evidence, manual removal stays in effect', async () => {
+  const { project, need, goal } = decisionProject();
+  const valid = { goalId: goal.id, standardId: current(goal).standards[0].id, quote: need.quotes[0], reason: 'Setup' };
+  for (const item of [{ quote: 'Made up text' }, { goalId: randomUUID() }, { standardId: randomUUID() }, {}]) {
+    await matchNeed(project, need, async () => ({ matches: [{ ...valid, ...item }], peers: [], reason: 'Setup' }));
+    assert.equal(activeLink(project, need).primary, Object.keys(item).length ? null : goal.id);
+  }
+  manualLink(project, { mode: 'pool', needId: need.id, reason: 'Pause' }, 'owner');
+  await matchNeed(project, need, () => assert.fail('manual hold'));
+  assert.equal(activeLink(project, need).mode, 'pool');
+});
+
+test('a shared decision has exactly one primary, and closing the secondary does not remove the primary', () => {
+  const { project, need, goal, input } = decisionProject();
+  const other = saveGoal(project, { ...input, title: 'Support costs' }, 'owner');
+  manualLink(project, { mode: 'assign', needId: need.id, primary: goal.id, related: [other.id], reason: 'Setup' }, 'owner');
+  const links = [{ link: activeLink(project, need) }, { link: { primary: other.id, related: [] } }];
+  assert.throws(() => goalSnapshot(project, links), { status: 409 });
+  const snapshot = goalSnapshot(project, links, other.id);
+  assert.deepEqual(snapshot.map(g => g.primary), [true, false]);
+  assert.equal(snapshot[0].goalId, other.id);
+  recordReview(project, other, { decision: '终止目标', reason: 'New strategy', next: 'Review' }, 'owner');
+  assert.deepEqual(activeLink(project, need).related, []);
+  assert.equal(activeLink(project, need).primary, goal.id);
+  assert.equal(snapshot[0].title, 'Support costs');
+});
+
+test('interim review preserves the deadline, evidence remains with its version and later answers reopen review', () => {
+  const { project, goal, input } = decisionProject();
+  const version = current(goal);
+  recordEvidence(goal, { standardId: version.standards[0].id, observation: 'Needed help', met: false, source: 'Interview' }, 'editor');
+  recordEvidence(goal, { standardId: version.standards[1].id, start: '2026-01-01', end: '2026-02-01', value: 75, source: 'Report' }, 'editor');
+  assert.deepEqual(reviewData(project, goal).evidence.map(e => e.met), [false, true]);
+  recordReview(project, goal, { decision: '继续投入', reason: 'Mixed', next: 'Verify' }, 'owner');
+  assert.deepEqual(reviewData(project, goal).events, []);
+  assert.deepEqual(reviewData(project, goal, '2099-01-01').events, ['观察期结束']);
+  project.followups.push({ id: randomUUID(), versions: [version.id], answer: { result: '仍未解决' } });
+  assert(reviewData(project, goal).events.includes('用户仍有困难'));
+  saveGoal(project, { ...input, goalId: goal.id }, 'owner');
+  assert.equal(reviewData(project, goal).evidence.length, 0);
+  assert.equal(reviewData(project, goal).responses.length, 0);
+  assert.equal(goal.evidence.length, 2);
+  assert.equal(goal.reviews[0].versionId, version.id);
+});
+
+test('rollback and a new release close the prior survey without exposing other users or rewriting history', () => {
+  const { project, need } = decisionProject();
+  const publish = release => {
+    const followupId = registerFollowup(project, need, release);
+    need.implementation = { status: '已上线', release, followupId };
+    return followupId;
+  };
+  const initial = publish('https://example.org/v1');
+  assert.equal(initial, publish('https://example.org/v1'));
+  assert.deepEqual(pendingFollowups(project, 'other'), []);
+  need.implementation = { status: '待开发', followupId: null };
+  assert.deepEqual(pendingFollowups(project, 'author'), []);
+  const second = publish('https://example.org/v2');
+  assert.deepEqual(pendingFollowups(project, 'author').map(f => f.id), [second]);
+  assert.equal(project.followups.length, 2);
+});
 
 test('engineering change validation rejects repeated specification paths', () => {
   const scenario = { scenario: '维护者检查变更', expectedResult: '路径各出现一次' };
@@ -90,7 +170,7 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
     const project = storage.getProject('discovery', projectId);
     const decision = { id: randomUUID(), planId: project.planId, verdict: 'accepted' };
     const part = { id: partId, kind: 'change', title: 'Change', references: [{ path: 'src/code.js', start: 1, end: 2, excerpt: 'code' }] };
-    project.needs.push({ id: needId, problem: 'Need', context: 'Context', outcome: 'Outcome', quotes: [], decisions: [decision],
+    project.needs.push({ id: needId, problem: 'Need', context: 'Context', outcome: 'Outcome', links: [], quotes: [], decisions: [decision],
       analysis: { sha: 'code', decisionId: decision.id, parts: [part] }, work: { status: 'done' } });
     project.grouping[partId] = candidateId;
     project.groupingHistory.push({ partId, from: candidateId, to: candidateId });
@@ -109,7 +189,7 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
       ['decide-draft', { draftId, versionId, verdict: 'accepted', reason: 'Yes' }],
       ['edit-draft', { draftId, versionId, sections: {} }],
     ]) await assert.rejects(act(command, body), error => error.status === 422);
-    await assert.rejects(act('draft', { candidates: [candidateId] }), error => error.status === 404);
+    await assert.rejects(act('draft', { candidates: [candidateId], revision: get().revision, rationale: 'Test' }), error => error.status === 404);
     await assert.rejects(projects.submit('submitter', projectId, project.invite, conversationId,
       { proposalId: project.conversations[0].proposalId }, randomUUID()));
     await assert.rejects(act('complete-assessment', { needId, assessment: valid, source: 'Interview', confirmed: false, revision: get().revision }));

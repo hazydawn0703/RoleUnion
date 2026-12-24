@@ -21,7 +21,7 @@ import { createProjects } from './projects.js';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const projectAction = new RegExp('^/api/projects/(' + uuid + ')(?:/([a-z-]+))?$');
-const publicAction = new RegExp('^/api/submit/(' + uuid + ')/(' + uuid + ')(?:/conversations(?:/(' + uuid + ')(?:/(message|confirm))?)?)?$');
+const publicAction = new RegExp('^/api/submit/(' + uuid + ')/(' + uuid + ')(?:/conversations(?:/(' + uuid + ')(?:/(message|confirm|respond))?)?)?$');
 const page = new RegExp('^/(?:projects/' + uuid + '|submit/' + uuid + '/' + uuid + ')?$');
 const workspacePath = '/workspace';
 const studioPath = '/apps/studio';
@@ -40,6 +40,7 @@ const assets = {
   '/login.js': ['text/javascript', new URL('src/login.js', studio)],
   '/app.js': ['text/javascript', new URL('src/app.js', studio)],
   '/pm.js': ['text/javascript', new URL('src/pm.js', studio)],
+  '/goals.js': ['text/javascript', new URL('src/goals.js', studio)],
   '/ui.js': ['text/javascript', new URL('src/ui.js', studio)],
   '/styles.css': ['text/css', new URL('styles.css', studio)],
 };
@@ -83,6 +84,7 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
     requireThat(!activeConversations.has(conversationId), 409, '正在处理这段对话，请稍后再试。');
     activeConversations.add(conversationId);
     try {
+      if (action === 'respond') return json(response, 200, await projects.respond(user.id, projectId, invite, conversationId, body, key));
       const result = action === 'message'
         ? await projects.message(user.id, projectId, invite, conversationId, body, key)
         : await projects.submit(user.id, projectId, invite, conversationId, body, key);

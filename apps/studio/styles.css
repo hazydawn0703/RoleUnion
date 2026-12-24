@@ -144,6 +144,15 @@ summary { cursor: pointer; font-weight: 610; color: var(--accent); }
 .sidebar-status { display: grid; gap: 10px; padding: 18px 10px; border-top: 1px solid #dce3e8; font-size: 12px; }
 .sidebar-status .badge { justify-self: start; }
 .studio-main { min-width: 0; }
+.standard { min-width: 0; display: grid; align-content: start; gap: 10px; padding: 16px; margin: 0;
+  border: 1px solid var(--line); border-radius: 10px; background: #fafcfb; overflow-wrap: anywhere; }
+.standard legend { font-weight: 600; color: var(--accent); }
+.standard > button { justify-self: start; }
+.review-alert { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; background: #fff5df;
+  color: #774609; padding: 12px 16px; border-radius: 8px; }
+.goal-check { display: flex; align-items: center; gap: 6px; font-weight: 400; }
+.manager-page .panels, .manager-page .panel { min-width: 0; overflow-wrap: anywhere; }
+.manager-page .panels { grid-template-columns: minmax(0,1fr); }
 .blocking-banner, .connection-banner { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 14px 18px; border: 1px solid #ebc4bd; background: #fff3ef; color: #903a29; border-radius: 10px; margin-bottom: 18px; font-size: 14px; }
 .blocking-banner button { margin-left: auto; padding: 5px 10px; }
 .connection-banner { border-color: #e4d5b7; background: #fff9eb; color: #7a5924; }

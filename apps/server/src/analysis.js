@@ -69,6 +69,28 @@ export function createAnalysis(model) {
       }
       return { ...result, evidence };
     },
+    matchGoals(data) {
+      return model('match-goals', [
+        'Match this confirmed need against active product goals, independently of implementation. Ordered matches: primary first.',
+        'Only match when a specific success standard is supported by a verbatim substring of one of need.quotes.',
+        'Use exact supplied IDs. Similar language or a peer match alone is insufficient. Return empty matches when uncertain.',
+        'For the same underlying problem link peers using one exact quote from each side. Do not combine their acceptance decisions.',
+        'When unmatched propose an adjustment to a relevant goal (suggestGoal) or null for a new direction. Explain in reason.',
+        'Return {matches:[{goalId,standardId,quote,reason}],peers:[{needId,quote,peerQuote}],suggestGoal:string|null,reason}.',
+      ].join(' '), data, z.object({
+        matches: z.array(z.object({ goalId: short, standardId: short, quote: short, reason: short })).max(12),
+        peers: z.array(z.object({ needId: short, quote: short, peerQuote: short })).max(20),
+        suggestGoal: short.nullable(), reason: short,
+      }));
+    },
+    async assessGoal(data) {
+      const result = await model('assess-goal', [
+        'Review each standard against the supplied observations, periods, sources and user responses.',
+        'Separate unknowns, counterexamples and verified results. Never infer causality or count missing answers as success.',
+        'Explain any contradictions and propose the next investment or strategic adjustment. The owner decides.',
+      ].join(' '), data, z.object({ text }));
+      return result.text;
+    },
     selectRepositories(need, repositories) {
       return model('select-repositories', [
         'Choose up to three implementation repositories for this need. Use exact path values only.',
