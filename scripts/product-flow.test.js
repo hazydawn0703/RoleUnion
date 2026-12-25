@@ -158,6 +158,9 @@ function fakeModel(state) {
       })), reason: 'Reconciliation', suggestGoal: null };
     } else if (task === 'assess-goal') {
       output = { text: 'Review the refund workflow.' };
+    } else if (task === 'opportunity-advice') {
+      output = { priority:'高', recommendation:'CSV', counterEvidence:'Check use', next:'Interview',
+        solutions: ['Export','Report'].map(title=>({title,benefit:'Faster reconciliation',costRisk:'Rounding',changes:['Refunds','Tax']})) };
     } else if (task === 'verify-rejection') {
       output = { confirmed: true, reason: 'Explicit exclusion.' };
     } else if (task === 'select-files') {
@@ -177,6 +180,7 @@ function fakeModel(state) {
           references: [{ path: 'src/orders.js', start: 999, end: 999 }], mergeWith: null },
       ] };
     } else if (task === 'draft') {
+      assert(data.opportunities.every(o=>o.decision.solutions.length));
       assert(data.parts[0].planning.evidence.length);
       assert(data.unresolved.length);
       assert(data.parts.every(part => part.acceptanceCriteria.length));
@@ -448,7 +452,8 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await link('auto');
     await when(p => p.needs[0].link?.primary && p.needs[0].work.status === 'done');
     assert.equal(waiting.needs[0].decisions[0].verdict, 'accepted');
-    assert(waiting.needs[0].analysis);
+    assert(!waiting.needs[0].analysis, 'matching a goal does not trigger repository analysis');
+    assert(extracted.needs[0].analysis);
     assert(state.calls.includes('select-files'));
     await attach(cookie, { projectId: id }, 409);
     const memberAction = (cookie, command, body, expected) => api(path + '/' + command, { cookie, body, expected });
@@ -509,6 +514,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await manage(editor, 'invite-member', { login: 'other', role: 'editor' }, 403);
     await attach(editor, { projectId: id }, 409);
     await attach(tech, { projectId: id }, 403);
+    await act('process', { needId: waiting.needs[0].id });
     await when(project => project.candidates.length === 1);
     const { projectId: secondId } = await attach(editor, { workspaceId: 'editor', name: 'Second', sources: create.sources });
     assert.deepEqual(new Set((await api('/projects', { cookie: editor })).map(p => p.id)), new Set([id, secondId]));
@@ -569,11 +575,28 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       revision: grouped.revision, reason:'Separate scopes' };
     await memberAction(editor, 'opportunity', split, 403);
     await act('opportunity',split);
+    const divided = await when(p => p.opportunities.length === 2 && p.needs.every(n=>n.work.status === 'done'));
+    await act('process', {needId: divided.needs[1].id});
     const separated = await when(p => p.candidates.length === 2 && p.needs.every(n=>n.work.status === 'done'));
     await act('opportunity',split,409);
-    for (const o of separated.opportunities) {
-      await act('opportunity',{ id:o.id, revision:o.revision, operation:'decide', stage:'投入', title:o.title,
-        reason:'Finance reconciliation', revisit:'Check next month' });
+    const [one, two] = separated.opportunities;
+    const propose = { operation:'propose', id:one.id, revision:one.revision, title:'Export refunds', benefit:'Reconcile', costRisk:'CSV changes', changes:['Refunds','Fees'] };
+    await memberAction(viewer, 'opportunity', propose, 403);
+    await memberAction(editor, 'opportunity', propose);
+    await act('opportunity', propose, 409);
+    const latest = async id => (await get()).opportunities.find(o=>o.id===id);
+    const manual = (await latest(one.id)).solutions[0];
+    await act('opportunity', { id:two.id, revision:two.revision, operation:'reuse', source:one.id, solutionId:manual.id });
+    await act('opportunity', { id:one.id, revision:(await latest(one.id)).revision, operation:'advice' });
+    assert.equal((await latest(one.id)).solutions.length,3);
+    for (const {id} of separated.opportunities) {
+      const o = await latest(id);
+      const invest = {id,revision:o.revision,operation:'decide',stage:'投入',title:o.title,reason:'Finance reconciliation',revisit:'Check next month'};
+      await act('opportunity',invest,409);
+      await act('opportunity',{...invest, selected:[manual.id+':3']},409);
+      await memberAction(editor,'opportunity',{...invest,selected:[manual.id+':0']},403);
+      await act('opportunity',{...invest, selected:[manual.id+':0']});
+      assert.deepEqual((await latest(id)).history.at(-1).solutions[0].changes,['Refunds']);
     }
     const [left, right] = separated.candidates;
     const part = right.parts[0].part;
@@ -609,6 +632,11 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await act('set-implementation', { ...statusUpdate, release: 'https://example.com/releases/1' });
     assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '已上线');
     await act('set-implementation', { ...statusUpdate, revision: (await get()).revision, release: 'https://example.com/releases/1' });
+    const combined = await act('draft',{revision:(await get()).revision, opportunityIds:[one.id,two.id], rationale:'Shared solution'});
+    const combinedVersion = (await get()).drafts.find(d=>d.id===combined.id).versions[0];
+    assert.equal(combinedVersion.context.opportunities.length,2);
+    assert(combinedVersion.context.parts.every(p=>p.part.change==='Refunds'));
+    await act('decide-draft',{ draftId:combined.id,versionId:combined.versionId,verdict:'accepted',reason:'Duplicate' },409);
     const pending = (await feedback(invite)).followups;
     assert.equal(pending.length, 1);
     assert.deepEqual(Object.keys(pending[0]).sort(), ['conversationId','criteria','id','problem']);

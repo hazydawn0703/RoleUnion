@@ -1,3 +1,4 @@
+import { invested, solutionSummary, solutionList, solutionFields, reusableSolutions, solutionInput, compareSolutions } from './solutionFields.js';
 import { badge, block, button, date, details, el, field, iconLabel, identity, input, muted, row, submit, textarea } from './ui.js';
 
 const grid = (...children) => el('div', { className: 'form-grid' }, ...children);
@@ -91,7 +92,7 @@ function goalCard(project, goal, action, navigate) {
     muted(n.link.reason), n.analysis && n.analysis.sha === project.sha && n.analysis.decisionId === n.decisions.at(-1)?.id &&
       n.analysis.parts.map(p => identity(p.title, p.change)),
     n.implementation?.status === '已上线' && el('a', { href: n.implementation.release, target: '_blank', rel: 'noreferrer' }, '发布依据'))),
-  button('比较候选改动', () => navigate('candidates', goal.id))),
+  button('比较目标下的方案', () => navigate('planning', goal.id))),
   drafts.length > 0 && details('决策与交付', drafts.map(d => {
     const v = d.versions.at(-1);
     return row(button(v.sections.title, () => navigate('drafts', d.id)), muted(v.rationale),
@@ -130,9 +131,35 @@ export function goalBoard(project, action, navigate) {
   ...goals.map(g => goalCard(project, g, action, navigate))];
 }
 
-export function opportunityBoard(project, action, navigate, needCard) {
+function proposalControls(o, opportunities, run) {
+  const reuse = reusableSolutions(o, opportunities);
+  const form = (op, label, contents) => submit(label, data =>
+    run(op, { ...Object.fromEntries(data), ...solutionInput(op, data) }), el('div', { innerHTML: contents }));
+  return [
+    el('h4', {}, '解决方案 · ' + (o.solutions?.length ?? 0)),
+    el('div', { innerHTML: solutionList(o) }),
+    row(button('AI 评估价值与方案', () => run('advice'))),
+    details('补充方案', form('propose', '保存方案', solutionFields())),
+    reuse && details('复用其他机会的方案', form('reuse', '复用方案', reuse)),
+  ];
+}
+
+function draftSolutions(project, action, items, one) {
+  const ready = items.filter(invested);
+  if (!ready.length || (!one && ready.length < 2)) return null;
+  const form = submit(one ? '从方案起草 PRD' : '合并起草 PRD', data => {
+    const opportunityIds = one ? [one.id] : data.getAll('opportunityIds');
+    if (!opportunityIds.length) throw new Error('请选择已投入的机会。');
+    return action('draft', { opportunityIds, revision: project.revision, rationale: data.get('rationale') }, 'drafts');
+  }, !one && ready.map(o => field(o.title, input('opportunityIds', o.id, { type:'checkbox', required:false }))),
+  field('范围与取舍理由', textarea('rationale', one?.history.findLast(e => e.type === '决策')?.reason, { rows:2 })));
+  return details(one ? '起草 PRD' : '组合多个机会起草 PRD', form);
+}
+
+export function opportunityBoard(project, action, navigate, needCard, implementation, focusId) {
   const canManage = project.permissions.includes('member.manage');
   const opportunities = project.opportunities;
+  const focus = opportunities.find(o => o.id === focusId);
   const card = o => {
     const run = (operation, payload = {}) => action('opportunity', { operation, id:o.id, revision:o.revision, ...payload });
     const members = o.members.map(m => project.needs.find(n => n.id === m.id));
@@ -153,25 +180,31 @@ export function opportunityBoard(project, action, navigate, needCard) {
             targets.map(t => el('option',{value:t.id},t.title)))),
           field('原因',input('reason')))))),
       advice && identity('AI 建议 · ' + advice.priority, [advice.recommendation,advice.counterEvidence,advice.options,advice.costRisk,advice.next].join('\n')),
-      canManage && row(button('评估价值与方案', () => run('advice'))),
-      canManage && details('投入决策与复评',submit('记录决策', data => run('decide', Object.fromEntries(data)),
+      proposalControls(o, opportunities, run),
+      canManage && details('投入决策与复评',submit('记录决策', data => run('decide', { ...Object.fromEntries(data), ...solutionInput('decide', data) }),
+        muted('可跨方案组合改动。只有确认投入的内容会进入 PRD。'),
+        el('div', { innerHTML: solutionList(o,true) }),
         field('机会名称',input('title',o.title,{maxLength:500})),
-        field('决策',choice('stage',['评估','观察','暂缓','投入','归档','已解决'].map(s=>[s,s]),o.stage)),
+        field('决策',choice('stage',['评估','观察','暂缓','投入','归档','已解决'].filter(s=>s !== '投入' || o.primary).map(s=>[s,s]),o.stage)),
         field('决策依据',textarea('reason','',{rows:2})),field('下一步或复评条件',input('revisit')))),
       details('决策记录 · ' + o.history.length,[...o.history].reverse().map(e =>
-        identity(date(e.at) + ' · ' + e.type + ' ' + (e.stage || ''),[e.by,e.reason,e.revisit,e.recommendation,e.source].filter(Boolean).join(' · ')))),
+        identity(date(e.at) + ' · ' + e.type + ' ' + (e.stage || ''),[e.by,e.reason,e.revisit,e.recommendation,solutionSummary(e.solutions),e.source].filter(Boolean).join(' · ')))),
       details('分析与上线验证',needCard(members[0],true)),
       drafts.map(d=>button('PRD · ' + d.versions.at(-1).sections.title,()=>navigate('drafts',d.id))),
-      o.stage === '投入' && button('查看候选改动并起草 PRD', () => navigate('candidates',o.primary)));
+      implementation(o), draftSolutions(project, action, [o], o));
   };
+  if (focus) return [card(focus)];
   const groups = active(project).map(g=>[g.id,g.review.version.title]);
   const waiting = opportunities.filter(o => !o.primary || ['观察','暂缓','已解决','归档'].includes(o.stage));
-  return [...groups.flatMap(([id,label]) => {
+  return [...groups.filter(([id])=>!focusId || id===focusId).flatMap(([id,label]) => {
     const items=opportunities.filter(o=>o.primary===id && !waiting.includes(o));
-    return items.length ? [el('h2',{}, label + ' · ' + items.length + ' 个机会'), ...items.map(card)] : [];
-  }),block(el('h2',{},'产品机会池 · ' + waiting.length), muted('尚无主目标、观察中及暂缓的机会在此积累证据。')),
+    const compare = compareSolutions(opportunities.filter(o=>o.primary===id || o.related.includes(id)));
+    return [items.length ? el('h2',{}, label + ' · ' + items.length + ' 个机会') : null,
+      compare && details('比较方案 · ' + label, el('div',{className:'solution-list',innerHTML:compare})),
+      draftSolutions(project, action, items), ...items.map(card)];
+  }), ...(focusId ? [] : [block(el('h2',{},'产品机会池 · ' + waiting.length), muted('尚无主目标、观察中及暂缓的机会在此积累证据。')),
     ...waiting.filter(o=>!['归档','已解决'].includes(o.stage)).map(card),
-    waiting.some(o=>['归档','已解决'].includes(o.stage)) && details('历史机会',waiting.filter(o=>['归档','已解决'].includes(o.stage)).map(card))];
+    waiting.some(o=>['归档','已解决'].includes(o.stage)) && details('历史机会',waiting.filter(o=>['归档','已解决'].includes(o.stage)).map(card))])];
 }
 
 export function linkControls(project, need, action) {

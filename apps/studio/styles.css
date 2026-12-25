@@ -183,3 +183,9 @@ summary { cursor: pointer; font-weight: 610; color: var(--accent); }
  .workspace-summary { grid-template-columns: repeat(2, minmax(0,1fr)); } .workspace-summary .kv { padding: 14px 16px; }
  .project-title { gap: 10px; } .project-title > .ui-icon { font-size: 18px; padding: 10px; }
 }
+
+.solution-list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.solution { padding: 14px; border: 1px solid #94a3b84d; border-radius: 12px; overflow-wrap: anywhere; min-width: 0; }
+.solution p { margin: 6px 0; font-size: 14px; }
+.solution label { display: flex; align-items: baseline; gap: 7px; margin: 6px 0; }
+.solution input[type=checkbox] { width: auto; min-height: 0; flex: none; }

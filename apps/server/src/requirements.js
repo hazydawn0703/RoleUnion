@@ -29,6 +29,15 @@ export function implementationStatus(project, need) {
   if (planning.verdict === 'rejected') return '已拒绝';
   const source = need.opportunityId ? project.needs.find(n => n.opportunityId === need.opportunityId &&
     n.decisions.at(-1)?.planId === project.planId && n.decisions.at(-1)?.verdict === 'accepted') : need;
+  const chosen = project.opportunities?.find(o => o.id === need.opportunityId)?.history.findLast(e => e.type === '决策');
+  const approved = project.drafts.some(d => {
+    const v = d.versions.at(-1);
+    return v.context.opportunityIds?.includes(need.opportunityId) && v.context.planId === project.planId
+      && v.context.parts.some(p => p.needId === need.id && p.link?.id === need.links.at(-1)?.id)
+      && v.context.opportunities.some(o => o.id === need.opportunityId && o.decision.at === chosen?.at)
+      && d.decisions.some(r => r.versionId === v.id && r.verdict === 'accepted');
+  });
+  if (approved) return '待开发';
   if (source?.analysis?.sha !== project.sha || source?.analysis?.decisionId !== source?.decisions.at(-1)?.id) return '待评审';
   const parts = source.analysis?.parts.filter(part => part.kind === 'change') || [];
   const decisions = new Map();
