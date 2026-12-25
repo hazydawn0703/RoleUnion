@@ -14,6 +14,36 @@ import { activeLink, canAnalyze, saveGoal, goalSnapshot, goalFor, manualLink, re
 import { accepted, changePeer, matchNeed, gather, sourcesFor, lead, opportunityBoard, strategyKey } from './opportunities.js';
 
 const workspace = 'discovery';
+const defaultPermissions = {
+  editor: ['planning', 'review', 'delivery'],
+  connector: ['repository', 'takeover', 'delivery'],
+};
+const grants = role => z.array(z.enum(defaultPermissions[role])).refine(keys => new Set(keys).size === keys.length);
+const roleSettings = z.strictObject({
+  revision: z.int().nonnegative(),
+  editor: grants('editor'),
+  connector: grants('connector'),
+});
+const commandPermission = {
+  'edit-project': 'planning', refresh: 'planning', 'decide-draft': 'review',
+  'start-change': 'delivery', 'refresh-delivery': 'delivery',
+  'connect-repository': 'repository', 'disconnect-repository': 'repository', takeover: 'takeover',
+};
+
+function permissions(project, role) {
+  if (role === 'owner') return [...new Set(Object.values(defaultPermissions).flat())];
+  if (role === 'viewer' || role === 'invited') return [];
+  return (project.rolePermissions ?? defaultPermissions)[role];
+}
+
+function approved(project) {
+  return project.drafts.flatMap(draft => {
+    const decision = draft.decisions.at(-1);
+    if (decision?.verdict !== 'accepted') return [];
+    return [{ draftId: draft.id, versionId: decision.versionId, title: find(draft.versions, decision.versionId).sections.title }];
+  });
+}
+
 const id = z.uuid();
 const short = z.string().trim().min(1).max(240);
 const multiline = z.string().trim().min(1).max(24_000);
@@ -158,8 +188,16 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
   function view(project, user) {
     const role = roleOf(project, user);
     const { id, name, repo, branch, sha, members = [], operations, grouping, groupingHistory, governance, ...rest } = project;
-    if (role === 'invited') return { id, name, role, offeredRole: members.find(m => m.id === user.id).role };
-    const summary = { id, name, repo, branch, sha, role, revision: project.revision, takeover: project.takeover, changes: project.changes };
+    if (role === 'invited') {
+      const offeredRole = members.find(m => m.id === user.id).role;
+      return { id, name, role, offeredRole, permissions: permissions(project, offeredRole) };
+    }
+    if (role === 'viewer') return {
+      id, name, role, permissions: [], approved: approved(project),
+      needs: project.needs.map(need => ({ problem: need.problem, status: requirementView(project, need).implementationStatus })),
+    };
+    const summary = { id, name, repo, branch, sha, role, permissions: permissions(project, role),
+      revision: project.revision, takeover: project.takeover, changes: project.changes };
     if (role === 'connector') return summary;
     return { ...summary, ...rest, multiRepository: Boolean(inventoryScope(repo)),
       opportunities: opportunityBoard(project),
@@ -173,6 +211,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       conversations: project.conversations.filter(c => c.items || project.needs.some(n => n.conversationId === c.id))
         .map(({ id, messages }) => ({ id, messages })),
       members: role === 'owner' ? members : undefined,
+      rolePermissions: role === 'owner' ? project.rolePermissions ?? defaultPermissions : undefined,
       candidates: activeCandidates(project), canUndoGroup: Boolean(groupingHistory.length) };
   }
 
@@ -378,19 +417,22 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         .forEach(project => runQueue(project.id));
     },
     list(user) {
-      return all().filter(p => roleOf(p, user)).map(p => ({
-        id: p.id, name: p.name, role: roleOf(p, user),
-        repo: roleOf(p, user) === 'invited' ? null : p.repo?.name,
-        ...(['owner', 'editor', 'connector'].includes(roleOf(p, user)) && { revision: p.revision, takeover: p.takeover,
-          needCount: p.needs.length, blockedCount: p.needs.filter(n => !hasAssessment(n)).length }),
-        ...(['owner', 'editor'].includes(roleOf(p, user)) && { sources: p.sources, revision: p.revision }),
-      }));
+      return all().flatMap(p => {
+        const role = roleOf(p, user);
+        if (!role) return [];
+        const summary = { id: p.id, name: p.name, role, permissions: permissions(p, role) };
+        if (role === 'invited') return [{ ...summary, repo: null }];
+        if (role === 'viewer') return [{ ...summary, repo: null, needCount: p.needs.length }];
+        return [{ ...summary, repo: p.repo?.name, revision: p.revision, takeover: p.takeover,
+          needCount: p.needs.length, blockedCount: p.needs.filter(n => !hasAssessment(n)).length,
+          ...(summary.permissions.includes('planning') && { sources: p.sources }) }];
+      });
     },
     get(user, id) {
       return view(accessible(user, id), user);
     },
     approvedDraft(user, projectId, draftId, versionId) {
-      const project = accessible(user, projectId, ['owner', 'editor']);
+      const project = accessible(user, projectId, ['owner', 'editor', 'viewer']);
       const version = acceptedVersion(project, draftId, versionId);
       return { draftId, versionId, sections: version.sections, baseSha: version.context.sha,
         goals: version.context.goals.map(({ goalId, title, primary }) => ({ goalId, title, primary })),
@@ -398,12 +440,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         needIds: [...new Set(version.context.parts.map(item => item.needId))] };
     },
     approvedDrafts(user, projectId) {
-      const project = accessible(user, projectId, ['owner', 'editor']);
-      return project.drafts.flatMap(draft => {
-        const decision = draft.decisions.at(-1);
-        if (decision?.verdict !== 'accepted') return [];
-        return [{ draftId: draft.id, versionId: decision.versionId, title: find(draft.versions, decision.versionId).sections.title }];
-      });
+      return approved(accessible(user, projectId, ['owner', 'editor', 'viewer']));
     },
     async create(user, input, key) {
       const existing = storage.getProject(workspace, key);
@@ -513,12 +550,18 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         storage.deleteProject(workspace, projectId);
         return { id: projectId };
       }
-      const roles = { 'invite-member': ['owner'], 'remove-member': ['owner'],
+      const roles = { 'invite-member': ['owner'], 'remove-member': ['owner'], 'set-role-permissions': ['owner'],
         'opportunity': ['owner'], 'link-goal': ['owner'], 'save-goal': ['owner'], 'review-goal': ['owner'],
         'disconnect-repository': ['owner', 'connector'],
         'takeover': ['owner', 'connector'], 'refresh-delivery': ['owner', 'editor', 'connector'],
-        'accept-invite': ['invited', 'editor', 'connector'], 'connect-repository': ['owner', 'connector'] };
-      const load = () => accessible(user, projectId, Object.hasOwn(roles, command) ? roles[command] : ['owner', 'editor']);
+        'accept-invite': ['invited', 'editor', 'connector', 'viewer'], 'connect-repository': ['owner', 'connector'] };
+      const load = () => {
+        const project = accessible(user, projectId, Object.hasOwn(roles, command) ? roles[command] : ['owner', 'editor']);
+        if (Object.hasOwn(commandPermission, command)) {
+          requireThat(permissions(project, roleOf(project, user)).includes(commandPermission[command]), 403, '当前角色没有此权限。');
+        }
+        return project;
+      };
       const disconnect = command === 'disconnect-repository';
       const proposesPull = ['takeover', 'start-change'].includes(command);
       if (proposesPull) {
@@ -680,8 +723,15 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               }
               return {};
             }
+            case 'set-role-permissions': {
+              const { revision, editor, connector } = roleSettings.parse(body);
+              requireThat(project.revision === revision, 409, '项目已更新，请刷新后核对权限。');
+              requireThat(!repositoryWrites.has(projectId) && !disconnecting.has(projectId), 409, '仓库操作进行中，请稍后再修改权限。');
+              project.rolePermissions = { editor, connector };
+              return {};
+            }
             case 'invite-member': {
-              const input = z.object({ login: short.regex(/^[a-zA-Z0-9_-]{1,100}$/), role: z.enum(['editor', 'connector']) }).parse(body);
+              const input = z.object({ login: short.regex(/^[a-zA-Z0-9_-]{1,100}$/), role: z.enum(['editor', 'connector', 'viewer']) }).parse(body);
               const account = await github.account(user, input.login);
               project.members ??= [];
               requireThat(account.id !== project.owner && !project.members.some(m => m.id === account.id), 409, '该账号已经在成员或邀请列表中。');
@@ -695,6 +745,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
             }
             case 'accept-invite': {
               const member = find(project.members, user.id);
+              requireThat(member.pending, 409, '已接受邀请。');
               member.pending = false;
               return {};
             }
