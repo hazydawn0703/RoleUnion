@@ -130,41 +130,54 @@ export function goalBoard(project, action, navigate) {
   ...goals.map(g => goalCard(project, g, action, navigate))];
 }
 
-export function opportunityBoard(project, pool, needCard) {
-  const remaining = new Map(pool.slice().reverse().map(n => [n.id, n]));
-  const neighbors = new Map(pool.map(n => [n.id, []]));
-  for (const { connected, needId, peerId } of Object.values(project.peers)) {
-    if (!connected || !remaining.has(needId) || !remaining.has(peerId)) continue;
-    neighbors.get(needId).push(peerId);
-    neighbors.get(peerId).push(needId);
-  }
-  const groups = [];
-  for (const [id] of remaining) {
-    const pending = [id];
-    const items = [];
-    while (pending.length) {
-      const key = pending.pop();
-      if (!remaining.has(key)) continue;
-      items.push(remaining.get(key));
-      remaining.delete(key);
-      pending.push(...neighbors.get(key));
-    }
-    groups.push(items);
-  }
-  return [block(el('h2', {}, '产品机会池'), muted('符合长期方向但尚无主目标。新证据可触发重新评估，负责人也可单独提取分析。')),
-    ...groups.sort((a, b) => b.length - a.length).map(items => items.length === 1 ? needCard(items[0]) :
-      block(el('h2', {}, items[0].problem), muted(items.length + ' 条关联反馈 · 每条需求单独判断目标和验收条件'),
-        details('逐条查看与调整', items.map(needCard))))];
+export function opportunityBoard(project, action, navigate, needCard) {
+  const owner = project.role === 'owner';
+  const opportunities = project.opportunities;
+  const card = o => {
+    const run = (operation, payload = {}) => action('opportunity', { operation, id:o.id, revision:o.revision, ...payload });
+    const members = o.members.map(m => project.needs.find(n => n.id === m.id));
+    const targets = opportunities.filter(p => p.id !== o.id && p.primary === o.primary);
+    const drafts = project.drafts.filter(d=>d.versions.at(-1).context.opportunities?.some(ref=>ref.id === o.id));
+    const advice = o.history.findLast(e => e.type === 'AI 建议');
+    return block(row(el('h3', {}, o.title), badge(o.stage), badge(o.members.length + ' 条反馈')),
+      muted('独立用户 ' + o.users + ' · 近 30 天 ' + o.recent + ' 条，前 30 天 ' + o.previous
+        + ' 条 · 最高影响 ' + o.severity + '/5 · 最高频率 ' + o.frequency + '/5'),
+      o.alerts.length > 0 && el('p', {className:'review-alert'},o.alerts.join(' · ')),
+      linkControls(project,members[0],action),
+      details('原始证据与归集纠正', members.map(n => el('div', {className:'evidence'},
+        button(n.problem, () => navigate('needs',n.id)), muted(n.quotes.join(' / ')), badge(n.implementationStatus),
+        owner && (targets.length || members.length > 1) && submit('调整归属', data => run('move',{
+          source:n.id,destination:data.get('destination') || null,reason:data.get('reason') }),
+          field('归入机会',el('select',{name:'destination'},
+            members.length > 1 && el('option',{value:''},'拆为新机会'),
+            targets.map(t => el('option',{value:t.id},t.title)))),
+          field('原因',input('reason')))))),
+      advice && identity('AI 建议 · ' + advice.priority, [advice.recommendation,advice.counterEvidence,advice.options,advice.costRisk,advice.next].join('\n')),
+      owner && row(button('评估价值与方案', () => run('advice'))),
+      owner && details('投入决策与复评',submit('记录决策', data => run('decide', Object.fromEntries(data)),
+        field('机会名称',input('title',o.title,{maxLength:500})),
+        field('决策',choice('stage',['评估','观察','暂缓','投入','归档','已解决'].map(s=>[s,s]),o.stage)),
+        field('决策依据',textarea('reason','',{rows:2})),field('下一步或复评条件',input('revisit')))),
+      details('决策记录 · ' + o.history.length,[...o.history].reverse().map(e =>
+        identity(date(e.at) + ' · ' + e.type + ' ' + (e.stage || ''),[e.by,e.reason,e.revisit,e.recommendation,e.source].filter(Boolean).join(' · ')))),
+      details('分析与上线验证',needCard(members[0],true)),
+      drafts.map(d=>button('PRD · ' + d.versions.at(-1).sections.title,()=>navigate('drafts',d.id))),
+      o.stage === '投入' && button('查看候选改动并起草 PRD', () => navigate('candidates',o.primary)));
+  };
+  const groups = active(project).map(g=>[g.id,g.review.version.title]);
+  const waiting = opportunities.filter(o => !o.primary || ['观察','暂缓','已解决','归档'].includes(o.stage));
+  return [...groups.flatMap(([id,label]) => {
+    const items=opportunities.filter(o=>o.primary===id && !waiting.includes(o));
+    return items.length ? [el('h2',{}, label + ' · ' + items.length + ' 个机会'), ...items.map(card)] : [];
+  }),block(el('h2',{},'产品机会池 · ' + waiting.length), muted('尚无主目标、观察中及暂缓的机会在此积累证据。')),
+    ...waiting.filter(o=>!['归档','已解决'].includes(o.stage)).map(card),
+    waiting.some(o=>['归档','已解决'].includes(o.stage)) && details('历史机会',waiting.filter(o=>['归档','已解决'].includes(o.stage)).map(card))];
 }
 
 export function linkControls(project, need, action) {
   const link = need.link;
   const options = goalChoices(project);
   const run = (cmd, data) => action(cmd, { ...data, needId: need.id, revision: project.revision });
-  const peers = Object.values(project.peers).filter(p => p.connected && [p.needId, p.peerId].includes(need.id))
-    .map(p => p.needId === need.id ? p.peerId : p.needId);
-  const other = project.needs.filter(n => n.id !== need.id && !peers.includes(n.id) &&
-    n.decisions.at(-1)?.planId === project.planId && n.decisions.at(-1).verdict === 'accepted');
   return [row(badge(link?.primary ? '主目标 · ' + title(project, link.primary) :
     link?.mode === 'extract' ? '机会池 · 已提取评估' : '机会池'),
   link?.related.map(key => badge('关联 · ' + title(project, key)))),
@@ -177,7 +190,7 @@ export function linkControls(project, need, action) {
       const standard = version.standards.find(s => s.id === m.standardId);
       return el('blockquote', {}, m.quote, identity(version.title, describe(standard)), muted(m.reason));
     }))),
-    submit('保存目标决定', data => {
+    project.role === 'owner' && submit('保存目标决定', data => {
       const mode = data.get('mode');
       const primary = data.get('primary');
       if (mode === 'assign' && primary === 'none') throw new Error('请指定主目标。');
@@ -190,10 +203,5 @@ export function linkControls(project, need, action) {
     options.length > 0 && row(options.map(([key, label]) => el('label', { className: 'goal-check' },
       el('input', { type: 'checkbox', name: 'related', value: key, checked: link?.related.includes(key) }), '关联 · ' + label))),
     field('理由', input('reason')))),
-  details('同类反馈 · ' + peers.length, peers.map(key => {
-    const peer = project.needs.find(n => n.id === key);
-    return el('div', { className: 'evidence' }, identity(peer.problem, peer.quotes.join(' / ')),
-      button('解除关联', () => run('link-peer', { peerId: key, connected: false })));
-  }), other.length > 0 && submit('关联反馈', data => run('link-peer', { peerId: data.get('peerId'), connected: true }),
-    field('同一问题的其他反馈', choice('peerId', other.map(n => [n.id, n.problem])))))];
+  ];
 }
