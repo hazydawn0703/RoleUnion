@@ -1,3 +1,4 @@
+import { mountTrace } from './tracePanel.js';
 import { solutionSummary } from './solutionFields.js';
 import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
 
@@ -93,6 +94,14 @@ function deleteControl(project, onDeleted) {
     }, field('输入 ' + project.name + ' 以确认', textarea('name', '', { rows: 1, autocomplete: 'off' }))));
 }
 
+function switchProject(id,key) {
+  location.assign(workspacePath + '/projects/' + encodeURIComponent(id) + (key ? '?record=' + encodeURIComponent(key) : ''));
+}
+
+function traceLink(key) {
+  return el('button',{type:'button','data-trace':key},'查看完整记录');
+}
+
 async function home(installUrl, selectedId, workspaceId = new URLSearchParams(location.search).get('workspace')) {
   const [spaces, all] = await Promise.all([api('/workspaces'), api('/projects')]);
   const active = spaces.filter(w => w.permissions);
@@ -143,7 +152,9 @@ async function home(installUrl, selectedId, workspaceId = new URLSearchParams(lo
         }), deleteControl(project, () => reload()))) : [block(el('h2', {}, projects.length ? '未找到匹配项目' : '暂无项目'), canCreate && muted('通过 Codex 或 WorkBuddy 接入 GitHub 仓库。'))]));
     }
     paint();
-    render(top, spaces.filter(w => w.offered).map(w => invitation(w, reload)),
+    const tools = el('div');
+    mountTrace(tools,{search:query=>api('/trace-search',{workspace:space.id,query}),switchProject});
+    render(top, tools, spaces.filter(w => w.offered).map(w => invitation(w, reload)),
       active.length > 1 && field('工作区', el('select', { onchange: event => location.assign(workspacePath + '/?workspace=' + encodeURIComponent(event.target.value)) },
         active.map(w => el('option', { value: w.id, selected: w.id === space.id }, w.name + ' · ' + w.label)))) || null,
       el('div', { className: 'workspace-summary' }, identity('项目', projects.length), identity('待补齐需求', projects.reduce((n,p)=>n+(p.blockedCount || 0),0)), space.permissions.includes('project.write') && identity('已关联仓库', projects.filter(p=>p.repo).length)),
@@ -166,7 +177,7 @@ function governancePanel(project, action, installUrl) {
     badge(takeover?.state === 'merged' ? '完整治理' : '需求治理'),
     takeover && row(muted('接管 · ' + states[takeover.state]), pullLink(takeover)),
     takeover?.state === 'merged' && el('a', { href: 'https://github.com/' + project.repo.name + '/tree/' + encodeURIComponent(takeover.base) + '/RoleUnion/specs', target: '_blank', rel: 'noreferrer' }, '查看现行规格'),
-    ...(project.changes ?? []).map(change => row(muted('工程变更 · ' + states[change.pull.state]), pullLink(change.pull))),
+    ...(project.changes ?? []).map(change => row(muted('工程变更 · ' + states[change.pull.state]), pullLink(change.pull),traceLink('delivery:'+change.draftId+':'+change.id))),
     takeover && project.permissions.includes('project.deliver') && button('刷新交付进度', () => action('refresh-delivery', {})),
     project.permissions.includes('project.write') && mcpConnection(installUrl));
 }
@@ -258,6 +269,7 @@ async function openProject(path, installUrl) {
     tab = next;
     view();
   }
+  let initial = new URLSearchParams(location.search).get('record');
   let activeDraft;
   let versionId;
   let needFilter = 'active';
@@ -289,7 +301,7 @@ async function openProject(path, installUrl) {
 
   function needCard(need, planning = false) {
     if (need.blocked) return block(row(badge('已拦截 · 使用信息不完整', 'rejected'), muted('暂停分析、评审和开发')), el('h2', {}, need.problem),
-      identity('使用场景', need.context), feedbackEvidence(need),
+      identity('使用场景', need.context), traceLink('need:'+need.id), feedbackEvidence(need),
       details('记录用户补充信息', muted('请先与用户确认，再如实记录原话。'),
         submit('确认补齐并继续处理', data => action('complete-assessment', {
           needId: need.id, revision: project.revision, source: data.get('source'), confirmed: data.get('confirmed') === 'on',
@@ -328,7 +340,7 @@ async function openProject(path, installUrl) {
       field('发布或部署验证链接（已上线必填）', input('release', need.implementation?.release || '', { required: false, type: 'url' })))),
       need.implementationHistory?.length && details('实现状态历史', need.implementationHistory.map(item =>
         identity(item.status + ' · ' + date(item.at), item.reason + (item.release ? '\n' + item.release : '')))),
-      feedbackEvidence(need),
+      traceLink('need:'+need.id), feedbackEvidence(need),
       !planning && need.opportunityId && identity('已归集', project.opportunities.find(o => o.id === need.opportunityId)?.title || '待重新评估'),
       project.followups.filter(f => f.needId === need.id).map(f => identity('回访 · ' + date(f.at),
         f.answer ? f.answer.result + ' · ' + f.answer.note : '未回复')),
@@ -455,7 +467,7 @@ async function openProject(path, installUrl) {
       block(el('div', { className: 'form-grid' }, field('PRD 草案', picker), field('版本', versions))),
       block(el('div', { className: 'card-heading' }, el('h2', {}, version.sections.title),
         badge(decision ? prdStatus[decision.verdict] : '待评审', decision?.verdict || 'review')),
-        identity('投入理由', version.rationale),
+        traceLink('prd:'+draft.id+':'+version.id), identity('投入理由', version.rationale),
         version.context.opportunities?.map(o => identity(o.title, solutionSummary(o.decision.solutions))),
         version.context.goals.map(g => identity(g.primary ? '主目标' : '关联目标', g.title + ' · ' + g.standards.map(describe).join(' / '))),
         decision && identity('评审意见', decision.reason), body, provenance,
@@ -493,26 +505,30 @@ async function openProject(path, installUrl) {
     ];
   }
 
-  function traceability() {
-    return [heading('需求追踪', '从用户需求查看产品机会、解决方案与各版 PRD。合并或拆分后，受影响的未评审草案自动删除，评审记录保留。'),
-      ...project.needs.map(need => block(row(el('h2', {}, need.problem), badge(need.implementationStatus),
-        badge(need.priorityScore === null ? '待评分' : need.priorityScore + '/100')),
-      el('div', { className: 'trace-grid' },
-        el('section', {}, el('h3', {}, '用户需求'), muted(need.id), identity('场景', need.context)),
-        el('section', {}, el('h3', {}, '机会与方案'),
-          project.opportunities.filter(o => o.id === need.opportunityId).map(o => [
-            button(o.title, () => navigate('planning', o.id)), muted(solutionSummary(o.solutions))]),
-          !need.opportunityId && muted('待归集')),
-        el('section', {}, el('h3', {}, 'PRD 草案'),
-          project.drafts.flatMap(draft => draft.versions.filter(v => v.context.parts.some(p => p.needId === need.id)).map(v =>
-            el('div', {}, muted('关联改动：' + v.context.parts.filter(p => p.needId === need.id).map(p => p.part.title).join('、')),
-            button(v.sections.title + ' · 版本 ' + (draft.versions.indexOf(v) + 1) + ' · ' + (prdStatus[draft.decisions.find(d => d.versionId === v.id)?.verdict] || '待评审'), () => {
-              activeDraft = draft.id; versionId = v.id; tab = 'drafts'; view();
-            })))),
-          !project.drafts.some(d => d.versions.some(v => v.context.parts.some(p => p.needId === need.id))) && muted('暂无关联草案')))))];
+  function go({ key,type }) {
+    const [kind,id,version] = key.split(':');
+    if (kind==='prd' || kind==='delivery') {
+      activeDraft=id;
+      versionId=kind==='prd' ? version : project.changes?.find(c=>c.id===version)?.versionId;
+      tab='drafts';
+      view();
+    } else if (kind==='need') navigate(type==='缺陷'?'bugs':'needs',id);
+    else navigate('planning',kind==='op' ? id : undefined);
+    const control = [...document.querySelectorAll('[data-trace]')].find(b=>b.dataset.trace===key);
+    control?.scrollIntoView({block:'center'});
   }
 
   function view() {
+    const tools = el('div');
+    const write = project.permissions.includes('project.write');
+    function bind() {
+      mountTrace(tools,{
+        root:document,trace:{...project.trace,projectId:project.id},switchProject,initial,
+        search:query=>api('/trace-search',{workspace:project.workspace_id,query}),
+        ...(write && { go, assess:()=>api(path+'/trace-assess',{}),resolve:(id,reason)=>action('trace-resolve',{id,reason}) }),
+      });
+      initial=null;
+    }
     const homeUrl = workspacePath + '/?workspace=' + encodeURIComponent(project.workspace_id);
     const back = el('a', { className: 'back', href: homeUrl }, iconLabel('arrow-left', '切换项目'));
     const openSettings = async page => {
@@ -522,14 +538,14 @@ async function openProject(path, installUrl) {
     };
     if (!project.permissions.includes('project.write')) {
       const deliver = project.permissions.includes('project.deliver');
-      render(back, heading(project.name, project.label, button('角色权限', () => openSettings('roles'))),
+      render(back, tools, heading(project.name, project.label, button('角色权限', () => openSettings('roles'))),
         project.permissions.includes('member.manage') ? button('成员与权限', () => openSettings('members')) : null,
-        block(el('h2', {}, '产品规划'), project.goals.map(title => el('h3', {}, title)),
+        block(el('h2', {}, '产品规划'), project.goals.map((title,i) => row(el('h3', {}, title),traceLink(project.trace.items.filter(r=>r.type==='产品目标')[i].key))),
           project.plans.flatMap(plan => plan.sources.map(source => identity(source.title || source.path, source.text)))),
         block(el('h2', {}, '用户需求'), project.needs.length
-          ? project.needs.map(need => row(el('span', {}, need.problem), badge(need.implementationStatus))) : muted('暂无需求')),
+          ? project.needs.map(need => row(el('span', {}, need.problem), badge(need.implementationStatus),traceLink('need:'+need.id))) : muted('暂无需求')),
         block(el('h2', {}, 'PRD'), project.drafts.length
-          ? project.drafts.map(draft => details(draft.title, Object.entries(sections).map(([key, label]) => identity(label, draft[key])),
+          ? project.drafts.map(draft => details(draft.title, traceLink('prd:'+draft.draftId+':'+draft.versionId), Object.entries(sections).map(([key, label]) => identity(label, draft[key])),
             discussion(draft.draftId, draft.versionId, draft.questions, draft.pending)))
           : muted('暂无 PRD')),
         block(el('h2', {}, '交付记录'), (project.changes || []).map(change =>
@@ -538,6 +554,7 @@ async function openProject(path, installUrl) {
           deliver && project.approved.map(draft => button('复制工程变更指令 · ' + draft.title, () => navigator.clipboard.writeText(
             '通过 RoleUnion MCP 为项目 ' + project.id + ' 的 PRD ' + draft.draftId + ' 版本 ' + draft.versionId + ' 起草工程变更。')))),
         deliver ? mcpConnection(installUrl) : null);
+      bind();
       return;
     }
     const invite = new URL(studioPath + '/submit/' + project.id + '/' + project.invite, location.origin).href;
@@ -548,7 +565,6 @@ async function openProject(path, installUrl) {
       ['needs', 'messages-square', '反馈收件箱', project.needs.filter(n => (!project.opportunities.some(o => o.id === n.opportunityId) || n.work?.status === 'failed') && !['已上线','已拒绝'].includes(n.implementationStatus)).length],
       ['bugs', 'bug', '缺陷', project.bugs?.length || 0],
       ['drafts', 'file-text', 'PRD 草案', project.drafts.length],
-      ['traceability', 'workflow', '需求追踪'],
       ['settings', 'settings-2', '项目设置'],
     ];
     let content;
@@ -578,11 +594,9 @@ async function openProject(path, installUrl) {
     } else if (tab === 'bugs') {
       content = project.bugs?.length ? project.bugs.slice().reverse().map(bug => block(
         el('h2', {}, bug.problem), identity('复现场景', bug.context), identity('预期行为', bug.outcome),
-        feedbackEvidence(bug))) : block(el('h2', {}, '暂无缺陷反馈'));
+        traceLink('need:'+bug.id), feedbackEvidence(bug))) : block(el('h2', {}, '暂无缺陷反馈'));
     } else if (tab === 'drafts') {
       content = drafts();
-    } else if (tab === 'traceability') {
-      content = traceability();
     } else {
       content = [row(project.permissions.includes('member.manage') && button('成员与权限', () => openSettings('members')),
         button('角色权限', () => openSettings('roles'))),
@@ -602,12 +616,13 @@ async function openProject(path, installUrl) {
           await navigator.clipboard.writeText(invite);
           show('已复制需求链接。');
         }, 'primary'), el('a', { href: invite, target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '打开用户入口')))),
-      el('div', { className: 'workspace-summary' }, identity('待复盘目标', project.goals.filter(g => g.review.events.length).length),
+      tools, el('div', { className: 'workspace-summary' }, identity('待复盘目标', project.goals.filter(g => g.review.events.length).length),
         identity('观察中的机会', pool.length), identity('已投入机会', project.opportunities.filter(o => o.stage === '投入').length),
         identity('已采纳 PRD', project.drafts.filter(d => d.decisions.at(-1)?.verdict === 'accepted').length)),
       blocked > 0 && el('div', { className: 'blocking-banner' }, iconLabel('circle-alert', blocked + ' 条需求缺少使用信息，已暂停后续处理。'), button('查看待补齐需求', () => { needFilter = 'blocked'; tab = 'needs'; view(); })),
       !project.repo && el('div', { className: 'connection-banner' }, '仓库未关联，代码分析与治理同步已停止。历史记录仍可查看。'),
       el('div', { className: 'panels' }, content))));
+    bind();
   }
 
   await update();

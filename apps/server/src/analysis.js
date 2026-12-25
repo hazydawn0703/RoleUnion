@@ -74,6 +74,7 @@ export function createAnalysis(model) {
       }
       return { ...result, evidence };
     },
+    reminders: (...args) => model(...args),
     opportunityAdvice(data) {
       return model('opportunity-advice', advicePrompt, data, adviceSchema);
     },

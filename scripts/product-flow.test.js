@@ -184,6 +184,9 @@ function fakeModel(state) {
       })), reason: 'Reconciliation', suggestGoal: null };
     } else if (task === 'assess-goal') {
       output = { text: 'Review the refund workflow.' };
+    } else if (task === 'trace-reminders') {
+      assert(data.alerts.every(a=>Object.keys(a).sort().join(',')==='evidence,index,title'));
+      output={suggestions:data.alerts.map(({index})=>({index,priority:'高',next:'Review follow-up'}))};
     } else if (task === 'opportunity-advice') {
       output = { priority:'高', recommendation:'CSV', counterEvidence:'Check use', next:'Interview',
         solutions: ['Export','Report'].map(title=>({title,benefit:'Faster reconciliation',costRisk:'Rounding',changes:['Refunds','Tax']})) };
@@ -489,7 +492,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const manage = async (actor, command, body = {}, expected) => api('/workspace/' + command, {
       cookie: actor, body: { workspace_id: 'owner', revision: (await workspaceFor(cookie)).revision, ...body }, expected,
     });
-    const viewer = await login('reader');
+    let viewer = await login('reader');
     const admin = await login('manager');
     for (const [login, role, actor] of [['tech', 'operator', tech], ['editor', 'editor', editor], ['reader', 'viewer', viewer], ['manager', 'admin', admin]]) {
       await manage(cookie, 'invite-member', { login, role });
@@ -680,6 +683,12 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const combined = await act('draft',{revision:(await get()).revision, opportunityIds:[one.id,two.id], rationale:'Shared solution'});
     const combinedVersion = (await get()).drafts.find(d=>d.id===combined.id).versions[0];
     assert.equal(combinedVersion.context.opportunities.length,2);
+    const history = (await get()).trace.items;
+    const prdKey = 'prd:'+combined.id+':'+combinedVersion.id;
+    for (const part of combinedVersion.context.parts)
+      assert(history.find(row=>row.key==='need:'+part.needId).links.includes(prdKey));
+    const lookup = (cookie,query) => api('/trace-search',{cookie,body:{workspace:'owner',query}});
+    assert((await lookup(cookie,combinedVersion.id)).hits.some(hit=>hit.key===prdKey));
     assert(combinedVersion.context.parts.every(p=>p.part.change==='Refunds'));
     await act('decide-draft',{ draftId:combined.id,versionId:combined.versionId,verdict:'accepted',reason:'Duplicate' },409);
     const pending = (await feedback(invite)).followups;
@@ -767,6 +776,18 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await api(respond, { cookie: author, body: reply, key: responseKey });
     await api(respond, { cookie: author, body: reply, expected: 409 });
     assert.equal((await api(invite, { cookie: author })).followups.length, 0);
+    viewer = await login('reader');
+    const concern = (await get()).trace.alerts.find(a=>a.key==='visit:'+reply.followupId);
+    assert(concern);
+    assert((await lookup(cookie,reply.note)).total>0);
+    assert.equal((await lookup(viewer,reply.note)).total,0);
+    await memberAction(viewer,'trace-assess',{},403);
+    const resolution = {id:concern.id,reason:'Contact support'};
+    await memberAction(viewer,'trace-resolve',resolution,403);
+    assert((await act('trace-assess',{})).suggestions.some(a=>a.id===concern.id));
+    await act('trace-resolve',resolution);
+    await act('trace-resolve',resolution,409);
+    assert(!(await get()).trace.alerts.some(a=>a.id===concern.id));
     const target = (await get()).goals[0];
     const ref = { goalId: target.id, versionId: target.review.version.id };
     const metric = { ...ref, standardId: target.review.version.standards[0].id, value: 8, source: 'Team report',
@@ -863,6 +884,11 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await memberAction(await login('reader'), 'record-release', release, 403);
     const released = await act('record-release', release);
     assert(released.count > 0);
+    const releasedTrace = (await get()).trace.items;
+    const publication = releasedTrace.find(r=>r.type==='发布' && r.detail===release.url);
+    assert(publication.links.includes('prd:'+review.draftId+':'+review.versionId));
+    assert.equal(publication.links.filter(key=>key.startsWith('visit:')).length,released.count);
+    assert(releasedTrace.find(r=>r.key==='prd:'+review.draftId+':'+review.versionId).events.some(e=>e.title==='评审问答'));
     await act('record-release', release, 409);
     assert((await api(invite, { cookie: author })).followups.some(item => item.release === release.url));
     const deleting = await get();

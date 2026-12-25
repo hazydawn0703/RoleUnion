@@ -85,6 +85,7 @@ function goalCard(project, goal, action, navigate) {
   const history = goal.versions.slice(0, -1);
   return block(el('div', { className: 'card-heading' }, el('h2', {}, version.title),
     badge(({ active: '进行中', completed: '已完成', stopped: '已终止' })[goal.status], running ? 'accepted' : '')),
+  el('button',{type:'button','data-trace':'goal:'+goal.id},'查看完整记录'),
   muted('下次复盘 ' + goal.review.nextReview.slice(0, 10) + ' · 观察截止 ' + version.deadline + ' UTC · 第 ' + goal.versions.length + ' 版 · ' + needs.length + ' 条当前需求 · ' + drafts.length + ' 份 PRD'),
   events.length > 0 && el('div', { className: 'review-alert' }, el('strong', {}, '待复盘'), events.join(' · ')),
   grid(version.standards.map(s => standardRow(s, evidence, running && run))),
@@ -168,6 +169,7 @@ export function opportunityBoard(project, action, navigate, needCard, implementa
     const drafts = project.drafts.filter(d=>d.versions.at(-1).context.opportunities?.some(ref=>ref.id === o.id));
     const advice = o.history.findLast(e => e.type === 'AI 建议');
     return block(row(el('h3', {}, o.title), badge(o.stage), badge(o.members.length + ' 条反馈')),
+      el('button',{type:'button','data-trace':'op:'+o.id},'查看完整记录'),
       muted('独立用户 ' + o.users + ' · 近 30 天 ' + o.recent + ' 条，前 30 天 ' + o.previous
         + ' 条 · 最高影响 ' + o.severity + '/5 · 最高频率 ' + o.frequency + '/5'),
       o.alerts.length > 0 && el('p', {className:'review-alert'},o.alerts.join(' · ')),

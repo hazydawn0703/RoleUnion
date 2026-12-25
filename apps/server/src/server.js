@@ -45,6 +45,7 @@ const assets = {
   '/roleDetails.js': ['text/javascript', new URL('src/roleDetails.js', studio)],
   '/attachmentView.js': ['text/javascript', new URL('src/attachmentView.js', studio)],
   '/workspaceSettings.js': ['text/javascript', new URL('src/workspaceSettings.js', studio)],
+  '/tracePanel.js': ['text/javascript', new URL('src/tracePanel.js', studio)],
   '/solutionFields.js': ['text/javascript', new URL('src/solutionFields.js', studio)],
   '/goals.js': ['text/javascript', new URL('src/goals.js', studio)],
   '/studioPlatform.js': ['text/javascript', new URL('src/studioPlatform.js', studio)],
@@ -223,6 +224,10 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
       if (method === 'POST' && path === '/api/projects') {
         const input = projectFields.extend({ workspaceId: z.string().min(1) }).parse(await readJson(request));
         return json(response, 201, await projects.create(user, input, z.uuid().parse(request.headers['idempotency-key'])));
+      }
+      if (method === 'POST' && path === '/api/trace-search') {
+        const { workspace, query } = z.object({ workspace:z.string().min(1), query:z.string().trim().min(1).max(120) }).parse(await readJson(request));
+        return json(response,200,projects.search(user,workspace,query));
       }
       if (method === 'GET' && path === '/api/projects') return json(response, 200, projects.list(user));
       if (method === 'GET' && path === '/api/workspaces') return json(response, 200, projects.workspaces.list(user));
