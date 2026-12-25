@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { z } from 'zod';
+import { rolePermissions } from '../apps/server/src/workspaceRoles.js';
+import { HttpError, readBytes } from '../apps/server/src/http.js';
+import { interview } from '../apps/server/src/interview.js';
+import { measureAnalysis, measureRepository } from '../apps/server/src/analysisMetrics.js';
+import { registerProjectTools } from '../apps/server/src/projectTools.js';
+import { projectFields, activeProject, deletionRecord, deletionMatches, reviewDays, nextReview,
+  addQuestion, unresolved, registerRelease, releaseUrl } from '../apps/server/src/productRules.js';
+
+test('project tools and role settings agree on read, create, delivery and owner access', () => {
+  const tools = {};
+  registerProjectTools((name, _, shape, permission) => {
+    tools[name] = { permission, schema: z.object(shape) };
+  }, { projectId: z.string() });
+  assert.equal(tools.create_project.permission, 'project.create');
+  for (const [role, create, deliver, manage] of [
+    ['owner', true, true, true], ['admin', true, true, false], ['editor', true, true, false],
+    ['operator', false, true, false], ['viewer', false, false, false],
+  ]) {
+    const permissions = rolePermissions(role);
+    for (const name of ['list_projects', 'read_project', 'read_approved_prd']) {
+      assert(permissions.includes(tools[name].permission));
+    }
+    assert.equal(permissions.includes(tools.create_project.permission), create);
+    assert.equal(permissions.includes('workspace.manage'), manage);
+    assert.equal(permissions.includes('project.deliver'), deliver);
+  }
+  assert.deepEqual(rolePermissions('viewer', { viewer: rolePermissions('owner') }), ['project.read', 'member.read']);
+  const p = projectFields.parse({ name: ' Feedback ', goal: 'Understand users' });
+  assert(!tools.create_project.schema.safeParse(p).success);
+  assert(!projectFields.safeParse({ ...p, name: 'A'.repeat(49) }).success);
+  assert(deletionMatches(p, 'Feedback'));
+  assert(!deletionMatches(p, 'feedback'));
+  assert(!activeProject({ ...p, ...deletionRecord() }));
+});
+
+test('cycles, unresolved review questions and per-release requests follow product policy', () => {
+  const at = '2024-02-28T00:00:00.000Z';
+  assert.equal(nextReview(at, reviewDays.parse(1)), '2024-02-29T00:00:00.000Z');
+  assert(!reviewDays.safeParse(0).success);
+  const prd = {};
+  const issue = addQuestion(prd, { revision: 1, question: 'Where?', section: 'general', kind: 'blocking' }, 'operator', at);
+  assert(prd.questions.some(unresolved));
+  issue.answer = { text: 'Here' };
+  assert(!unresolved(issue));
+  issue.suggestion = { changes: true };
+  assert(unresolved(issue));
+  issue.decision = 'apply';
+  assert(!unresolved(issue));
+  assert(!releaseUrl.safeParse('http://example.com').success);
+  const url = 'https://example.com/release';
+  const release = registerRelease(prd, ['a', 'a', 'b'], url, 'editor', at);
+  assert.equal(release.requests.length, 2);
+  assert.equal(registerRelease(prd, ['a'], url, 'editor', at), null);
+  assert.notEqual(registerRelease(prd, ['a'], url + '/2', 'editor', at).requests[0].id, release.requests[0].id);
+});
+
+test('request size and interview quota errors preserve the shared HTTP error type', async () => {
+  await assert.rejects(readBytes([Buffer.from('a'), Buffer.from('b')], 1), e => e instanceof HttpError && e.status === 413);
+  const quota = new HttpError(402, 'quota');
+  await assert.rejects(interview(async () => ({ lookup: 'export' }), '', z.object({}), [], {}, async () => { throw quota; }), e => e === quota);
+});
+
+test('overlapping analyses keep repository measurements isolated', async () => {
+  const metrics = [{}, {}];
+  await Promise.all(metrics.map((item, i) => measureAnalysis(item, () =>
+    measureRepository('repo-' + i, async () => ({ sha: String(i) })))));
+  assert.deepEqual(metrics.map(m => m.repositories.map(r => r.sha)), [['0'], ['1']]);
+});

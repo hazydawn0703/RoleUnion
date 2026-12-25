@@ -1,17 +1,6 @@
 import { api, block, button, el, field, heading, input, muted, render, row, show, submit } from './ui.js';
 
-const abilities = [
-  ['project.read', '查看项目', '查看反馈、规划、PRD 和交付记录'],
-  ['project.create', '创建项目', '通过 Agent 在此工作区内新建项目'],
-  ['project.write', '编辑项目', '维护规划、关联仓库、处理反馈和评审 PRD。管理员还可管理产品目标'],
-  ['project.deliver', '参与交付', '发起工程变更和刷新交付进度'],
-  ['member.manage', '管理成员', '邀请和管理权限不超过自己的成员'],
-];
-
-function summary(role) {
-  const actions = abilities.filter(([key]) => role.permissions.includes(key)).map(([, title]) => title);
-  return actions.length === 1 ? '仅可查看项目、反馈、规划、PRD 和交付记录。' : '可' + actions.join('、') + '。';
-}
+import { abilities, roleSummary as summary } from './roleDetails.js';
 
 export function workspaceAction(space, command, body = {}) {
   return api('/workspace/' + command, { workspace_id: space.id, revision: space.revision, ...body });

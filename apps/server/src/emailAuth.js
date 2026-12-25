@@ -9,15 +9,17 @@ const emailInput = z.object({ email: z.string().trim().toLowerCase().max(254).pi
 const credentials = emailInput.extend({ password: z.string().min(8).max(128) });
 const matchingPasswords = input => input.password === input.confirmPassword;
 const mismatch = { message: '两次密码不一致。', path: ['confirmPassword'] };
-const newPassword = credentials.extend({ confirmPassword: z.string() }).refine(matchingPasswords, mismatch);
 const verifyInput = emailInput.extend({ code: z.string().regex(/^\d{6}$/) });
 const resetInput = credentials.extend({ confirmPassword: z.string(), token: z.string().regex(/^[a-f0-9]{64}$/) })
   .refine(matchingPasswords, mismatch);
 const derive = promisify(scrypt);
 const hashPassword = (password, salt) => derive(password, salt, 64, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 });
-const userFor = email => ({ id: 'password:' + email, login: email });
+const userFor = (email, account) => ({ id: 'password:' + email, login: email,
+  ...(account.profileId && { profileId: account.profileId }) });
 
-export function createEmailAuth({ dataDir, secret, sendResetCode, now = Date.now }) {
+export function createEmailAuth({ dataDir, secret, sendResetCode, now = Date.now, profile }) {
+  const registration = credentials.extend({ confirmPassword: z.string(), ...profile?.schema.shape })
+    .refine(matchingPasswords, mismatch);
   const dir = join(dataDir, 'feedback-accounts');
   const pending = new Map();
   const pathFor = email => join(dir, createHash('sha256').update(email).digest('hex') + '.json');
@@ -60,14 +62,20 @@ export function createEmailAuth({ dataDir, secret, sendResetCode, now = Date.now
   return {
     async lookup(input) {
       const { email } = emailInput.parse(input);
-      return { registered: Boolean(await read(email)) };
+      const registered = Boolean(await read(email));
+      return !registered && profile ? { registered, identities: profile.schema.shape.identity.options } : { registered };
     },
     async register(input) {
-      const { email, password } = newPassword.parse(input);
+      const { email, password, confirmPassword, ...details } = registration.parse(input);
       return locked(email, async () => {
         requireThat(!await read(email), 409, '邮箱已注册，请返回登录。');
-        await save(email, await passwordRecord(password), true);
-        return userFor(email);
+        const account = await passwordRecord(password);
+        if (profile) {
+          account.profileId = randomUUID();
+          await profile.save(account.profileId, details);
+        }
+        await save(email, account, true);
+        return userFor(email, account);
       });
     },
     async login(input) {
@@ -84,7 +92,7 @@ export function createEmailAuth({ dataDir, secret, sendResetCode, now = Date.now
           throw new HttpError(401, '邮箱或密码不正确。');
         }
         if (account.loginFailures) { delete account.loginFailures; await save(email, account); }
-        return userFor(email);
+        return userFor(email, account);
       });
     },
     async requestReset(input) {
@@ -139,7 +147,7 @@ export function createEmailAuth({ dataDir, secret, sendResetCode, now = Date.now
         delete account.loginFailures;
         delete recovery.tokenHash;
         await save(email, account);
-        return userFor(email);
+        return userFor(email, account);
       });
     },
   };

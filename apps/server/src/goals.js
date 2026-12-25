@@ -1,3 +1,4 @@
+import { metric, reviewDays, nextReview, surveyResult } from './productRules.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { requireThat } from './http.js';
@@ -6,11 +7,10 @@ const label = z.string().trim().min(1).max(240);
 const reason = z.string().trim().min(1).max(2000);
 const id = z.uuid();
 const standard = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('metric'), name: label, unit: label, baseline: z.number().optional(),
-    operator: z.enum(['>=', '<=']), target: z.number() }),
+  metric.extend({ type: z.literal('metric') }),
   z.object({ type: z.literal('observation'), name: label, expected: reason }),
 ]);
-const goalInput = z.object({ goalId: id.optional(), title: label, deadline: z.iso.date(),
+const goalInput = z.object({ goalId: id.optional(), title: label, deadline: z.iso.date(), days: reviewDays,
   standards: z.array(standard).min(1).max(12) });
 const linkInput = z.object({ needId: id, mode: z.enum(['assign', 'pool', 'extract', 'auto']),
   primary: id.optional(), related: z.array(id).default([]), reason });
@@ -56,11 +56,11 @@ export function manualLink(project, body, by) {
 }
 
 export function saveGoal(project, body, by) {
-  const { goalId, title, deadline, standards } = goalInput.parse(body);
+  const { goalId, title, deadline, days, standards } = goalInput.parse(body);
   const goal = goalId ? activeGoals(project).find(g => g.id === goalId)
     : { id: randomUUID(), status: 'active', versions: [], reviews: [], evidence: [] };
   requireThat(goal, 409, '目标已关闭。');
-  goal.versions.push({ ...stamp(by), title, deadline, planId: project.planId,
+  goal.versions.push({ ...stamp(by), title, deadline, days, planId: project.planId,
     standards: standards.map(s => ({ ...s, id: randomUUID() })) });
   if (!goalId) project.goals.push(goal);
   return goal;
@@ -105,9 +105,11 @@ export function reviewData(project, goal, today = new Date().toISOString().slice
   const evidence = goal.evidence.filter(e => e.versionId === version.id);
   const surveys = project.followups.filter(f => f.versions.includes(version.id));
   const responses = surveys.filter(f => f.answer).map(f => ({ id: f.id, problem: f.problem, ...f.answer }));
-  const pending = surveys.filter(f => !f.answer && project.needs.some(n => n.implementation?.followupId === f.id)).length;
+  const pending = surveys.filter(f => !f.answer && (f.release || project.needs.some(n => n.implementation?.followupId === f.id))).length;
   const events = new Set();
   const due = today >= version.deadline;
+  const scheduled = nextReview(reviews.at(-1)?.at ?? version.at, version.days);
+  if (!due && today >= scheduled.slice(0, 10)) events.add('定期复盘');
   if (due && !reviews.some(r => r.final)) events.add('观察期结束');
   for (const e of evidence.filter(e => !seen.has(e.id))) events.add(e.met ? '标准有达标记录' : '标准尚未满足');
   for (const f of responses.filter(f => !seen.has(f.id))) {
@@ -121,7 +123,7 @@ export function reviewData(project, goal, today = new Date().toISOString().slice
   if (events.size && evidence.some(e => e.met) && responses.some(r => ['部分解决', '仍未解决'].includes(r.result))) events.add('指标与回访需交叉核对');
   const answered = responses.filter(r => r.result !== '尚未试用');
   if (events.size && answered.some(r => r.result === '已解决') && answered.some(r => r.result !== '已解决')) events.add('回访结果不一致');
-  return { version, evidence, responses, pending, opportunities, due, events: goal.status === 'active' ? [...events] : [] };
+  return { version, nextReview: scheduled, evidence, responses, pending, opportunities, due, events: goal.status === 'active' ? [...events] : [] };
 }
 
 export function recordReview(project, goal, body, by) {
@@ -134,9 +136,9 @@ export function recordReview(project, goal, body, by) {
   if (input.decision === '终止目标') goal.status = 'stopped';
 }
 
-export function registerFollowup(project, need, release) {
+export function registerFollowup(project, need, release, request) {
   const previous = need.implementation;
-  if (previous?.status === '已上线' && previous.release === release) return previous.followupId;
+  if (!request && previous?.status === '已上线' && previous.release === release) return previous.followupId;
   const versions = new Set();
   for (const draft of project.drafts) {
     const last = draft.versions.at(-1);
@@ -150,7 +152,7 @@ export function registerFollowup(project, need, release) {
   if (!versions.size) for (const g of activeGoals(project)) {
     if (goalIds(activeLink(project, need)).includes(g.id)) versions.add(current(g).id);
   }
-  const entry = { id: randomUUID(), needId: need.id, conversationId: need.conversationId, at: new Date().toISOString(),
+  const entry = { id: request ? request.id : randomUUID(), ...(request && { release }), needId: need.id, conversationId: need.conversationId, at: new Date().toISOString(),
     problem: need.problem, criteria: need.acceptanceCriteria, versions: [...versions] };
   project.followups.push(entry);
   return entry.id;
@@ -159,13 +161,13 @@ export function registerFollowup(project, need, release) {
 export function pendingFollowups(project, userId) {
   const own = new Set(project.conversations.filter(c => c.userId === userId).map(c => c.id));
   return project.followups.filter(f => own.has(f.conversationId) && !f.answer &&
-    project.needs.some(n => n.id === f.needId && n.implementation?.followupId === f.id))
-    .map(({ id, conversationId, problem, criteria }) => ({ id, conversationId, problem, criteria }));
+    (f.release || project.needs.some(n => n.id === f.needId && n.implementation?.followupId === f.id)))
+    .map(({ id, conversationId, problem, criteria, release }) => ({ id, conversationId, problem, criteria, release }));
 }
 
 export function answerFollowup(project, userId, conversationId, body) {
   const { followupId, result, note } = z.object({ followupId: id,
-    result: z.enum(['已解决', '部分解决', '仍未解决', '尚未试用']), note: z.string().trim().max(2000) }).parse(body);
+    result: surveyResult, note: z.string().trim().max(2000) }).parse(body);
   requireThat(pendingFollowups(project, userId).some(f => f.id === followupId && f.conversationId === conversationId),
     409, '回访已结束，请刷新。');
   project.followups.find(f => f.id === followupId).answer = { result, note, at: new Date().toISOString() };

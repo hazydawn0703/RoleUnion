@@ -11,7 +11,7 @@ export function inventoryScope(repo, setting = process.env.ROLEUNION_GITLAB_INVE
   return name => aliases.get(name) ?? group + '/' + name;
 }
 
-export function inventoryRows(markdown, resolveName) {
+export function inventoryRows(markdown, resolveName, includeExcluded = false) {
   const rows = new Map();
   let inTable = false;
   for (const line of markdown.split(/\r?\n/)) {
@@ -21,9 +21,10 @@ export function inventoryRows(markdown, resolveName) {
     }
     if (!line.trim().startsWith('|')) break;
     const [name, stack, role, ...details] = line.trim().slice(1).split('|').map(s => s.trim().replaceAll('`', ''));
-    if (!/^[a-z0-9][a-z0-9._-]*$/i.test(name) || !role || /placeholder|待裁定/i.test(line)) continue;
+    const excluded = /placeholder|待裁定/i.test(line);
+    if (!/^[a-z0-9][a-z0-9._-]*$/i.test(name) || !role || (excluded && !includeExcluded)) continue;
     const path = resolveName(name);
-    rows.set(path, { path, stack, role, description: details.join('|').slice(0, 300) });
+    rows.set(path, { path, stack, role, ...(includeExcluded && { excluded }), description: details.join('|').slice(0, 300) });
   }
   requireThat(rows.size, 422, 'docs/repo-inventory.md 没有可用的仓库清单。');
   return [...rows.values()];
@@ -40,8 +41,9 @@ function rankPaths(paths, terms) {
   }).sort((a, b) => b.score - a.score).map(item => item.path);
 }
 
-export async function collectRelated(root, need, analysis, { repo, accountId, gitlab, resolveName }, collectFiles) {
-  const rows = inventoryRows(await root.read('docs/repo-inventory.md'), resolveName);
+export async function collectRelated(root, need, analysis, { repo, accountId, gitlab, resolveName, allowedRepositories }, collectFiles) {
+  const rows = inventoryRows(await root.read('docs/repo-inventory.md'), resolveName)
+    .filter(row => !allowedRepositories || allowedRepositories.has(row.path));
   const { repositories, terms } = await analysis.selectRepositories(need, rows);
   const allowed = new Set(rows.map(row => row.path));
   const selected = [...new Set(repositories)];
@@ -58,6 +60,7 @@ export async function collectRelated(root, need, analysis, { repo, accountId, gi
       try {
         snapshot = await measureRepository(name, () => gitlab.open(child, undefined, undefined, accountId));
         const inventory = await snapshot.files();
+        if (snapshot.entries) inventory.ids = new Map((await snapshot.entries()).map(entry => [entry.path, entry.oid]));
         const record = { name, sha: snapshot.sha, branch: snapshot.branch, filesRead: 0 };
         return { child, snapshot, inventory: { ...inventory, paths: rankPaths(inventory.paths, terms) }, record };
       } catch (error) {
@@ -92,6 +95,10 @@ export async function collectRelated(root, need, analysis, { repo, accountId, gi
     for (const file of result.files) {
       const { source, path } = entries.get(file.path);
       source.record.filesRead++;
+      if (source.inventory.ids) {
+        file.localPath = path;
+        file.oid = source.inventory.ids.get(path);
+      }
       file.repository = source.child.name;
       file.sha = source.snapshot.sha;
       file.blob = source.child.webUrl + '/-/blob/' + file.sha + '/' + path.split('/').map(encodeURIComponent).join('/');

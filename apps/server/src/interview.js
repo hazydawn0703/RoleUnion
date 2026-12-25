@@ -24,7 +24,8 @@ export async function interview(model, instructions, answer, messages, memory, l
   let evidence = null;
   try {
     evidence = await lookup(decision.lookup);
-  } catch {
+  } catch (error) {
+    if (error?.status === 402) throw error;
     // An inaccessible repository must not block feedback or reveal authorization details.
     console.warn('Studio implementation check unavailable');
   }

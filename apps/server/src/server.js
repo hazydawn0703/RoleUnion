@@ -1,3 +1,4 @@
+import { projectFields } from './productRules.js';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -41,15 +42,18 @@ const assets = {
   '/login.js': ['text/javascript', new URL('src/login.js', studio)],
   '/app.js': ['text/javascript', new URL('src/app.js', studio)],
   '/pm.js': ['text/javascript', new URL('src/pm.js', studio)],
+  '/roleDetails.js': ['text/javascript', new URL('src/roleDetails.js', studio)],
+  '/attachmentView.js': ['text/javascript', new URL('src/attachmentView.js', studio)],
   '/workspaceSettings.js': ['text/javascript', new URL('src/workspaceSettings.js', studio)],
   '/solutionFields.js': ['text/javascript', new URL('src/solutionFields.js', studio)],
   '/goals.js': ['text/javascript', new URL('src/goals.js', studio)],
+  '/studioPlatform.js': ['text/javascript', new URL('src/studioPlatform.js', studio)],
   '/ui.js': ['text/javascript', new URL('src/ui.js', studio)],
   '/styles.css': ['text/css', new URL('styles.css', studio)],
 };
 
 export function createRoleUnionServer({ origin, github, gitlab, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
-  const feedbackAuth = createFeedbackAuth({ origin, studioPath, providers });
+  const feedbackAuth = createFeedbackAuth({ origin, studioPath, providers, oauthPath: '/api/feedback' });
   const emailAuth = createEmailAuth({ dataDir: storage.baseDir, secret: sessionSecret, sendResetCode });
   const auth = createGithubAuth({ secret: sessionSecret, origin, workspacePath, github });
   const projects = createProjects({ github, gitlab, deployKeys, analysis: createAnalysis(model), storage });
@@ -123,10 +127,10 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
             </main></body></html>`);
         return;
       }
-      const shared = ['/ui.js', '/styles.css', '/lucide.css', '/lucide.woff2', '/brand-mark.png', '/favicon.ico'];
+      const shared = ['/ui.js', '/studioPlatform.js', '/styles.css', '/lucide.css', '/lucide.woff2', '/brand-mark.png', '/favicon.ico'];
       const feedback = path === '/login' || path.startsWith('/submit/') || path.startsWith('/api/submit/')
         || path.startsWith('/api/email/') || path.startsWith('/api/feedback/')
-        || ['/login.js', '/submission.js', '/submission.css', '/attachmentTypes.js', '/whaleStage.js', '/whale.webp', '/paper-relief.webp'].includes(path);
+        || ['/attachmentView.js', '/login.js', '/submission.js', '/submission.css', '/attachmentTypes.js', '/whaleStage.js', '/whale.webp', '/paper-relief.webp'].includes(path);
       requireThat(shared.includes(path) || workspace !== feedback, 404, '找不到此页面。');
       if (path === '/mcp') {
         requireThat(!request.headers.origin || request.headers.origin === origin, 403, '请求来源无效。');
@@ -175,7 +179,7 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
           return json(response, 200, {});
         }
         const user = await emailAuth[action](input);
-        feedbackAuth.establish(request, response, user);
+        await feedbackAuth.establish(request, response, user);
         return json(response, 200, {});
       }
       if (method === 'POST' && path === '/api/feedback/logout') return feedbackAuth.logout(request, response);
@@ -216,6 +220,10 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
         return json(response, 200, {});
       }
       if (method === 'GET' && path === '/api/session') return json(response, 200, { login: user.login, installUrl: github.installUrl });
+      if (method === 'POST' && path === '/api/projects') {
+        const input = projectFields.extend({ workspaceId: z.string().min(1) }).parse(await readJson(request));
+        return json(response, 201, await projects.create(user, input, z.uuid().parse(request.headers['idempotency-key'])));
+      }
       if (method === 'GET' && path === '/api/projects') return json(response, 200, projects.list(user));
       if (method === 'GET' && path === '/api/workspaces') return json(response, 200, projects.workspaces.list(user));
       if (method === 'POST' && path.startsWith('/api/workspace/')) {
