@@ -71,7 +71,7 @@ export function createAnalysis(model) {
     },
     matchGoals(data) {
       return model('match-goals', [
-        'Match this confirmed need against active product goals, independently of implementation. Ordered matches: primary first.',
+        'Use the accepted strategy decision and its evidence as constraints. Match the need to active goals without re-deciding strategy. Ordered matches: primary first.',
         'Only match when a specific success standard is supported by a verbatim substring of one of need.quotes.',
         'Use exact supplied IDs. Similar language or a peer match alone is insufficient. Return empty matches when uncertain.',
         'For the same underlying problem link peers using one exact quote from each side. Do not combine their acceptance decisions.',

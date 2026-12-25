@@ -30,7 +30,7 @@ export async function matchNeed(project, need, match, queue) {
     project.peers[[need.id, n.id].sort().join('/')]?.connected !== false).slice(-40);
   if (!goals.length && !peers.length) return;
   const result = await match({ need: summary(need), goals, peers: peers.map(summary),
-    planning: need.decisions.at(-1).evidence });
+    planning: { planId: project.planId, reason: need.decisions.at(-1).reason, evidence: need.decisions.at(-1).evidence } });
   const matches = result.matches.filter((m, i, all) => cited(need, m.quote) &&
     goals.some(g => g.goalId === m.goalId && g.standards.some(s => s.id === m.standardId)) &&
     all.findIndex(other => other.goalId === m.goalId) === i);

@@ -240,7 +240,7 @@ function exportVersion(project, version) {
 
 async function openProject(path, installUrl) {
   let project;
-  let tab = 'goals';
+  let tab = 'planning';
   let focusId;
   function navigate(next, id) {
     focusId = id;
@@ -485,20 +485,24 @@ async function openProject(path, installUrl) {
     const currentPlan = project.plans.find(item => item.id === project.planId);
     const pool = project.needs.filter(n => n.opportunity);
     const tabs = [
-      ['goals', 'target', '产品目标', project.goals.filter(g => g.status === 'active').length],
-      ['pool', 'lightbulb', '机会池', pool.length],
+      ['planning', 'target', '产品规划', project.goals.filter(g => g.status === 'active').length],
       ['needs', 'messages-square', '用户需求', project.needs.length],
       ['bugs', 'bug', '缺陷', project.bugs?.length || 0],
       ['candidates', 'layers', '候选改动', project.candidates.length],
       ['drafts', 'file-text', 'PRD 草案', project.drafts.length],
       ['traceability', 'workflow', '需求追踪'],
-      ['settings', 'settings-2', '规划与仓库'],
+      ['settings', 'settings-2', '项目设置'],
     ];
     let content;
-    if (tab === 'goals') {
-      content = goalBoard(project, action, navigate);
-    } else if (tab === 'pool') {
-      content = opportunityBoard(project, pool, needCard);
+    if (tab === 'planning') {
+      const plans = sourceEditor(project.sources, Boolean(project.repo));
+      content = [...goalBoard(project, action, navigate), block(details('产品战略 · 长期方向与边界',
+        identity('生效规划版本', currentPlan.id.slice(0, 8) + ' · ' + date(currentPlan.createdAt)),
+        details('查看生效的规划正文', ...currentPlan.sources.map(source =>
+          identity(source.path || source.title, source.text))),
+        submit(iconLabel('save', '保存规划'), () => action('refresh', { sources: plans.read() }), plans.controls),
+        project.repo && button(iconLabel('refresh-cw', '刷新当前仓库与规划'), () => action('refresh', {})))),
+        ...opportunityBoard(project, pool, needCard)];
     } else if (tab === 'needs' && focusId) {
       content = [button('返回全部需求', () => navigate('needs')), ...project.needs.filter(n => n.id === focusId).map(needCard)];
     } else if (tab === 'needs') {
@@ -536,13 +540,7 @@ async function openProject(path, installUrl) {
     } else if (tab === 'traceability') {
       content = traceability();
     } else {
-      const plans = sourceEditor(project.sources, Boolean(project.repo));
-      content = [block(el('h2', {}, '产品规划'),
-        identity('生效规划版本', currentPlan.id.slice(0, 8) + ' · ' + date(currentPlan.createdAt)),
-        details('查看生效的规划正文', ...currentPlan.sources.map(source =>
-          identity(source.path || source.title, source.text))),
-        submit(iconLabel('save', '保存规划'), () => action('refresh', { sources: plans.read() }), plans.controls),
-        project.repo && button(iconLabel('refresh-cw', '刷新当前仓库与规划'), () => action('refresh', {}))),
+      content = [
         project.role === 'owner' && teamPanel(project, action),
         project.role === 'owner' && repositoryPanel(project, action, installUrl),
         deleteControl(project, () => location.assign(workspacePath + '/'))];

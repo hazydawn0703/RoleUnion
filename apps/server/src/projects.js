@@ -293,16 +293,11 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
           if (!queued) return;
           const metrics = {};
           try {
-            if (!decisionFor(project, queued)) {
-              await mutate(() => read(projectId), queued.work.id + '/' + project.planId, 'classify/' + queued.id, async current => {
-                await classify(current, find(current.needs, queued.id));
-                return {};
-              });
-            }
-            await mutate(() => read(projectId), queued.work.id + '/match/' + project.planId, 'match/' + queued.id, async current => {
+            await mutate(() => read(projectId), queued.work.id + '/planning/' + project.planId, 'planning/' + queued.id, async current => {
               const need = find(current.needs, queued.id);
               requireThat(need.work.id === queued.work.id, 409, '任务已更新。');
-              if (accepted(current, need)) {
+              const decision = await classify(current, need);
+              if (decision.verdict === 'accepted') {
                 await matchNeed(current, need, data => callModel(() => analysis.matchGoals(data)), queue);
               }
               return {};
