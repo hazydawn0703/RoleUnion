@@ -1,5 +1,7 @@
 import { projectFields, activeProject, deletionMatches, deletionRecord, questionFields, answerFields,
   addQuestion, unresolved, registerRelease, releaseUrl } from './productRules.js';
+import { projectTrace } from './projectTrace.js';
+import { assessReminders, resolveReminder, searchTrace } from './trace.js';
 import { updateOpportunity, opportunityFor } from './portfolio.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -425,8 +427,18 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
           ...(permissions.includes('project.write') && { sources: p.sources, repo: p.repo?.name, takeover: p.takeover }) }];
       });
     },
+    search(user, id, query) {
+      const actor = workspaces.authorize(user,id,'project.read');
+      const full = actor.permissions.includes('project.write');
+      return searchTrace(all().filter(p=>p.owner===id).map(p=>({
+        id:p.id, name:p.name, trace:projectTrace(p,full),
+      })),query);
+    },
     get(user, id) {
-      return view(read(id), user);
+      const project = read(id);
+      const result = view(project,user);
+      result.trace = projectTrace(project,result.permissions.includes('project.write'));
+      return result;
     },
     approvedDraft(user, projectId, draftId, versionId) {
       const project = accessible(user, projectId);
@@ -569,6 +581,13 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         }
         return project;
       };
+      if (command === 'trace-assess') {
+        const project = load();
+        const suggestions = await callModel(()=>assessReminders([project.owner,project.id],
+          projectTrace(project,true),analysis.reminders));
+        requireThat(load().revision === project.revision,409,'项目记录已变化。');
+        return { suggestions };
+      }
       const disconnect = command === 'disconnect-repository';
       const proposesPull = ['takeover', 'start-change'].includes(command);
       if (proposesPull) {
@@ -588,6 +607,9 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
             requireThat(body.revision === project.revision, 409, '项目已更新，请刷新后核对证据。');
           }
           switch (command) {
+            case 'trace-resolve':
+              resolveReminder(project,projectTrace(project,true),body,user.id);
+              return {};
             case 'opportunity': {
               const strategy = strategyKey(project);
               const board = opportunityBoard(project);

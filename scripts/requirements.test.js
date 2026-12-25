@@ -1,3 +1,4 @@
+import { decisionTrace, searchTrace, assessReminders, resolveReminder } from '../apps/server/src/trace.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { priorityScore, assessmentSchema, implementationStatus, removeUnreviewedDrafts } from '../apps/server/src/requirements.js';
@@ -235,4 +236,48 @@ test('repository selection requires both user write access and App contents read
     { id: 2, name: 'team/write', branch: 'main', installation: 2 },
     { id: 3, name: 'team/admin', branch: 'main', installation: 2 },
   ]);
+});
+
+test('record history follows immutable versions, with reversible links and version-bound decisions', async () => {
+  const at = '2025-01-01T00:00:00Z';
+  const solution = { id:'s', title:'CSV', changes:['Refunds','Taxes'] };
+  const old = { id:'a', title:'Before', decision:{ solutions:[{ ...solution,changes:['Refunds'] }] } };
+  const v = { id:'1', title:'Download', needs:['n'], opportunities:[old], goals:['g'], at };
+  const state = {
+    goals:[{id:'g', title:'Time', gap:'1 项未达标', observation:1}],
+    needs:[{id:'n', title:'Reconcile', detail:'private note', opportunity:'b'},
+      {id:'idle',title:'Waiting',at,open:true,score:80}],
+    opportunities:[{id:'b',title:'After',solutions:[solution],history:[{type:'决策',at}],stage:'投入',related:[],members:[] }],
+    prds:[{id:'p',versions:[v,{...v,id:'2',needs:[]}],deliveries:[{id:'pr',version:'1',title:'PR #12',merged:true,at}],releases:[]},
+      {id:'other',versions:[v],accepted:at,deliveries:[],releases:[]},
+      {id:'extra',versions:[v],deliveries:[],releases:[]}],
+  };
+  const graph = () => decisionTrace({...state,actions:state.traceActions}, Date.parse('2025-01-12'));
+  const trace = graph();
+  const item = key => trace.items.find(i=>i.key===key);
+  assert.deepEqual(item('need:n').links.sort(),['op:b','prd:extra:1','prd:other:1','prd:p:1']);
+  assert.deepEqual(item('delivery:p:pr').links,['prd:p:1']);
+  assert.match(item('solution:s').detail,/Taxes/);
+  assert.doesNotMatch(item('prd:p:1').detail,/Taxes/);
+  for (const row of trace.items) for (const link of row.links) assert(item(link).links.includes(row.key));
+  assert.equal(searchTrace([{id:1,name:'Finance',trace}],'finance ＃12').hits[0].key,'delivery:p:pr');
+  assert.equal(new Set(trace.alerts.map(a=>a.title)).size,6);
+  let calls=0;
+  const suggest = () => assessReminders('finance',trace,async(task,_,input)=>{
+    calls++;
+    assert.equal(task,'trace-reminders');
+    assert(!JSON.stringify(input).includes('private note'));
+    return { suggestions:[{index:0,priority:'高',next:'Check report'}] };
+  });
+  const [a,b] = await Promise.all([suggest(),suggest()]);
+  assert.equal(calls,1);
+  assert.deepEqual(a,b);
+  const input = {id:a[0].id,reason:'Requested evidence'};
+  assert.throws(()=>resolveReminder(state,trace,{...input,reason:''},'pm'));
+  resolveReminder(state,trace,input,'pm');
+  assert.throws(()=>resolveReminder(state,graph(),input,'pm'));
+  assert(!graph().alerts.some(r=>r.key==='goal:g'));
+  assert.match(graph().items[0].events.at(-1).detail,/Requested evidence/);
+  state.goals[0].observation++;
+  assert(graph().alerts.some(r=>r.key==='goal:g'));
 });
