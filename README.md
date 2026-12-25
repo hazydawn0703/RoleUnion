@@ -46,12 +46,12 @@
 
 工作区所有者在「角色权限」统一调整管理员、编辑的创建、编辑和交付权限，以及交付成员的交付权限。只有所有者和具备编辑权限的管理员能管理产品目标。管理员只能管理权限不超过自己的角色。只读成员的权限固定，无法勾选写权限。各工作区独立授权，网页和 MCP 共用权限设置。
 
-在 Workspace 打开「创建项目」，签发个人令牌并复制 MCP 地址。在 Codex 的 MCP 设置或 WorkBuddy 的自定义连接器中选择 Streamable HTTP，设置 `Authorization: Bearer <令牌>`。令牌随当前 GitHub 会话到期，可在 Workspace 撤销。新建项目时，Agent 使用勘察结果中的 workspaceId 明确指定工作区。打开仓库后对 Agent 说“通过 RoleUnion MCP 接入当前仓库，先检查产品规划和已有规格，再让我选择治理方式”。也可以在对话中给出 `owner/repo`。
+在 Workspace 打开「创建项目」，填写名称和项目目标即可开始收集反馈，随时可以关联仓库。通过 Agent 接入时，签发个人令牌并复制 MCP 地址。在 Codex 的 MCP 设置或 WorkBuddy 的自定义连接器中选择 Streamable HTTP，设置 `Authorization: Bearer <令牌>`。令牌随当前 GitHub 会话到期，可在 Workspace 撤销。新建项目时，Agent 使用勘察结果中的 workspaceId 明确指定工作区。打开仓库后对 Agent 说“通过 RoleUnion MCP 接入当前仓库，先检查产品规划和已有规格，再让我选择治理方式”。也可以在对话中给出 `owner/repo`。
 
 - **需求治理**接入要求用户有仓库写权限，GitHub App 有 Contents 读取权限。项目可立即收集反馈，产品规划和评审记录保存在 RoleUnion。受保护的默认分支支持接入。
 - **完整治理**使用 GitHub App 打开接管草稿 PR，需要 Contents 和 Pull requests 读写权限，核验工程变更需要 Checks 读取权限。合并接管 PR 后，团队在原仓库评审规格、实现和测试，并从 Workspace 或 MCP 查看交付状态。[规格治理流程](docs/requirements-governance.md#仓库规格)
 
-有编辑权限的成员可在项目列表或「项目设置」解除关联，历史需求、PRD、评审与证据仍可查询。仅工作区所有者可永久删除项目，删除后反馈链接失效，仓库中的提交属于 Git 历史。
+有编辑权限的成员可在项目列表或「项目设置」解除关联，历史需求、PRD、评审与证据仍可查询。仅工作区所有者可删除项目，删除后项目从工作台移除，历史数据保留，反馈链接失效，仓库中的提交属于 Git 历史。
 
 ## 本地启动
 

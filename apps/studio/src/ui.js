@@ -1,7 +1,7 @@
+import { basePath, apiBase, icon } from './studioPlatform.js';
+export { studioPath, workspacePath, icon } from './studioPlatform.js';
+
 const pendingKeys = new Map();
-export const studioPath = '/apps/studio';
-export const workspacePath = '/workspace';
-const basePath = location.pathname.startsWith(workspacePath + '/') ? workspacePath : studioPath;
 export const currentPath = location.pathname.slice(basePath.length);
 export const root = document.querySelector('#app');
 const notice = document.querySelector('#notice');
@@ -19,7 +19,6 @@ export function el(tag, props = {}, ...children) {
   return node;
 }
 
-export const icon = name => el('i', { className: 'ui-icon icon-' + name, 'aria-hidden': 'true' });
 export const iconLabel = (name, label) => [icon(name), label];
 
 export function clearNotice() {
@@ -82,7 +81,7 @@ export async function api(path, body, explicitKey) {
   const id = explicitKey || path + '\n' + content;
   const key = explicitKey || pendingKeys.get(id) || crypto.randomUUID();
   if (content !== undefined && !explicitKey) pendingKeys.set(id, key);
-  const response = await fetch(basePath + '/api' + path, content === undefined ? {} : {
+  const response = await fetch(apiBase + path, content === undefined ? {} : {
     method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: content,
   });
   const result = response.status === 204 ? null : await response.json();

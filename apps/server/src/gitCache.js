@@ -93,6 +93,7 @@ export async function openCachedGit({ root, remote, branch, pinnedSha, git }) {
   });
   return {
     sha, branch: resolvedBranch, cache,
+    async entries() { return [...(await list()).values()]; },
     async files() {
       return { paths: [...(await list()).values()].filter(usableSource).map(file => file.path), truncated: false };
     },

@@ -1,3 +1,4 @@
+import { registerProjectTools } from './projectTools.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -75,12 +76,28 @@ export async function handleMcp(request, response, { user, origin, workspacePath
   tool('propose_takeover', '提交接管草稿 PR。提供已确认的迁移说明、保留其他规则的 AGENTS.md 和规格基线。',
     { projectId, requestId, ...takeoverInput }, false, ({ projectId, requestId, ...body }) =>
       projects.action(user, projectId, 'takeover', body, requestId));
-  tool('read_approved_prd', '列出已采纳 PRD，或读取指定的固定版本及验收条件。',
-    { projectId, draftId: z.uuid().optional(), versionId: z.uuid().optional() }, true, input => {
-      requireThat(Boolean(input.draftId) === Boolean(input.versionId), 422, '请同时提供 PRD 和版本 ID。');
-      return input.versionId ? projects.approvedDraft(user, input.projectId, input.draftId, input.versionId)
-        : projects.approvedDrafts(user, input.projectId);
-    });
+  registerProjectTools((name, description, schema, permission, handler) =>
+    tool(name, description, schema, permission === 'project.read', input => handler(user, input)), {
+    projectId, workspaceId: z.string().min(1),
+    list: actor => ({
+      workspaces: projects.workspaces.list(actor).filter(w => w.permissions).map(({ id, name, permissions }) => ({ id, name, permissions })),
+      projects: projects.list(actor),
+    }),
+    read: (actor, input) => {
+      const project = projects.get(actor, input.project_id);
+      return { id: project.id, name: project.name, workspace_id: project.workspace_id,
+        repository: project.repo?.name, approved: projects.approvedDrafts(actor, project.id) };
+    },
+    async create(actor, { workspace_id, request_id, name, goal }) {
+      const { id } = await projects.create(actor, { workspaceId: workspace_id, name, goal }, request_id);
+      return { id, name, workspace_id, projectUrl: origin + workspacePath + '/projects/' + id };
+    },
+    approved(actor, { project_id, prd_id }) {
+      const version = projects.approvedDrafts(actor, project_id).find(item => item.draftId === prd_id);
+      requireThat(version, 404, '找不到已采纳的 PRD。');
+      return projects.approvedDraft(actor, project_id, prd_id, version.versionId);
+    },
+  });
   tool('start_engineering_change', '用采纳的 PRD 建立草稿 PR，提供规格、设计和实施任务。之后在返回的分支继续完成代码和测试。',
     { projectId, requestId, ...changeInput }, false, ({ projectId, requestId, ...body }) =>
       projects.action(user, projectId, 'start-change', body, requestId));

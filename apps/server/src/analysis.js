@@ -145,6 +145,7 @@ export function createAnalysis(model) {
         })).min(1).max(12),
       });
       const result = await model('analyze', [
+        'For a supplement focus on supplement.gap. For selected solutions verify only their agreed scope. Neither a proposal nor a planning document proves implementation.',
         'Assess current behavior using only repository excerpts. Split independent changes. Explicitly record satisfied portions and facts that still need verification.',
         'For cross-repository needs check each layer separately. Cite each relevant layer when supported. Identify missing evidence explicitly.',
         'An incomplete search cannot prove a capability is absent. Mark unsupported claims verify. A change can describe a proposed improvement grounded in an observed implementation gap.',

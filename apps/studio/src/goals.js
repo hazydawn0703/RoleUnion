@@ -39,10 +39,11 @@ function goalForm(project, action, goal) {
       return entry;
     });
     if (!standards.length) throw new Error('请至少添加一条成功标准。');
-    return action('save-goal', { goalId: goal?.id, title: data.get('title'), deadline: data.get('deadline'),
+    return action('save-goal', { goalId: goal?.id, title: data.get('title'), deadline: data.get('deadline'), days: Number(data.get('days')),
       standards, revision: project.revision });
   }, grid(field('希望改善的结果', input('title', version?.title, { placeholder: '让新客户独立完成首次配置', maxLength: 240 })),
-    field('复盘日（UTC）', input('deadline', version?.deadline, { type: 'date' }))),
+    field('复盘周期（天）', input('days', version?.days ?? 30, { type: 'number', min: 1, max: 365 })),
+    field('观察截止日（UTC）', input('deadline', version?.deadline, { type: 'date' }))),
   goal && muted('保存后按新标准重新验证，原版本的证据与复盘保留。'), list,
   row(button('+ 量化指标', () => add({ type: 'metric' })), button('+ 定性验证', () => add({ type: 'observation' }))));
 }
@@ -84,7 +85,7 @@ function goalCard(project, goal, action, navigate) {
   const history = goal.versions.slice(0, -1);
   return block(el('div', { className: 'card-heading' }, el('h2', {}, version.title),
     badge(({ active: '进行中', completed: '已完成', stopped: '已终止' })[goal.status], running ? 'accepted' : '')),
-  muted('复盘日 ' + version.deadline + ' UTC · 第 ' + goal.versions.length + ' 版 · ' + needs.length + ' 条当前需求 · ' + drafts.length + ' 份 PRD'),
+  muted('下次复盘 ' + goal.review.nextReview.slice(0, 10) + ' · 观察截止 ' + version.deadline + ' UTC · 第 ' + goal.versions.length + ' 版 · ' + needs.length + ' 条当前需求 · ' + drafts.length + ' 份 PRD'),
   events.length > 0 && el('div', { className: 'review-alert' }, el('strong', {}, '待复盘'), events.join(' · ')),
   grid(version.standards.map(s => standardRow(s, evidence, running && run))),
   needs.length > 0 && details('需求与方案', needs.map(n => el('div', { className: 'evidence' },

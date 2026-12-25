@@ -21,7 +21,7 @@ function decisionProject() {
     links: [], decisions: [{ id: randomUUID(), planId, verdict: 'accepted' }] };
   const project = { revision: 0, goals: [], planId, peers: {}, drafts: [], needs: [need], followups: [],
     conversations: [{ id: conversationId, userId: 'author' }] };
-  const input = { title: 'Self-service', deadline: '2099-01-01', standards: [
+  const input = { title: 'Self-service', days: 30, deadline: '2099-01-01', standards: [
     { type: 'observation', name: 'Setup', expected: 'Without assistance' },
     { type: 'metric', name: 'Completion', unit: '%', target: 75, operator: '>=' },
   ] };

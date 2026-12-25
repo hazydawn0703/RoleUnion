@@ -1,3 +1,4 @@
+import { supportedFormats, attachmentHelp, readFile, attachmentNote } from './attachmentView.js';
 import { attachmentAccept, documentFormat, supportsAttachment } from './attachmentTypes.js';
 import { createWhaleStage } from './whaleStage.js';
 import { api as request, badge, block, button, clearNotice, currentPath, el, heading, icon, iconLabel, identity, muted, render, row, show, submit, textarea } from './ui.js';
@@ -5,36 +6,6 @@ import { api as request, badge, block, button, clearNotice, currentPath, el, hea
 const statuses = {
   reported: '缺陷已登记', queued: '等待判断', review: '等待产品经理确认', accepted: '已接纳', rejected: '未接纳',
 };
-
-const supportedFormats = '支持 PNG、JPG/JPEG、WebP 图片和 Markdown（.md、.markdown）、HTML（.html、.htm）文件。';
-const attachmentHelp = supportedFormats + '每段对话最多 5 个附件，每个最多 2 MiB。文档须为 UTF-8，每条消息的文档正文合计最多 6 万字符。';
-
-function readFile(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error('附件读取失败，请重新选择。'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function attachmentNote({ imageCount, documentCount, observations }) {
-  const counts = [imageCount && imageCount + ' 张截图', documentCount && documentCount + ' 份文档'].filter(Boolean);
-  if (counts.length) return muted([counts.join('、'), observations].filter(Boolean).join(' · '));
-}
-
-// Some mobile browsers resize only the visual viewport for the on-screen keyboard.
-function fitKeyboard() {
-  const viewport = window.visualViewport;
-  const style = document.body.style;
-  if (viewport?.scale === 1 && viewport.height < document.documentElement.clientHeight) {
-    style.setProperty('--feedback-height', viewport.height + 'px');
-  } else {
-    style.removeProperty('--feedback-height');
-  }
-}
-window.visualViewport?.addEventListener('resize', fitKeyboard);
-fitKeyboard();
 
 async function api(...args) {
   try {
@@ -233,6 +204,7 @@ async function openSubmission() {
     for (const f of info.followups) {
       content.push(block(el('h2', {}, '小鲸回访'), el('strong', {}, f.problem),
         muted('这项改动已经上线。现在能完成你当时想做的事了吗？'),
+        f.release && el('a', { href: f.release, target: '_blank', rel: 'noreferrer' }, '查看本次发布'),
         f.criteria.map(c => identity(c.scenario, c.expectedResult)),
         submit('提交回访', async data => {
           await api(path + '/conversations/' + f.conversationId + '/respond', { followupId: f.id, ...Object.fromEntries(data) });

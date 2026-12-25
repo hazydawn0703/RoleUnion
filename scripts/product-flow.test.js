@@ -362,7 +362,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const editor = await login('editor');
     const create = { name: 'Store', repository: { repoId: repo.id, installation: repo.installation, branch: 'main' }, sources: [{ type: 'inline', title: 'Roadmap', text: repoPolicy }] };
     assert.equal((await request('/mcp')).status, 401);
-    await api('/projects', { body: create, cookie, expected: 404 });
+    await api('/projects', { body: create, cookie, expected: 422 });
     await attach(other, { name: create.name, sources: create.sources }, 403);
     const inspection = await mcp(cookie, 'inspect_repository', { repository: repo.name });
     assert(inspection.paths.includes('openspec/specs/orders/spec.md'));
@@ -460,7 +460,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const pool = await when(p => p.needs[0]?.work.status === 'done');
     assert(pool.needs[0].opportunity && !pool.needs[0].analysis);
     assert(!state.calls.includes('select-files'));
-    const goal = { title: 'Faster reconciliation', deadline: '2025-12-01',
+    const goal = { title: 'Faster reconciliation', days: 30, deadline: '2025-12-01',
       standards: [{ type: 'metric', name: 'Time', unit: 'minutes', operator: '<=', target: 10 }] };
     await act('save-goal', { ...goal, revision: pool.revision, standards: [] }, 422);
     await act('save-goal', { ...goal, revision: pool.revision });
@@ -499,6 +499,17 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     }
     await manage(other, 'accept-invite', {}, 404);
     await manage(cookie, 'invite-member', { login: 'other', role: 'owner' }, 422);
+    const noRepo = { name: 'Feedback', goal: 'Collect feedback', workspaceId: 'owner' };
+    await api('/projects', { body: noRepo, cookie: viewer, expected: 403 });
+    const plain = await api('/projects', { body: noRepo, cookie, expected: 201 });
+    const createInput = { workspace_id: 'owner', request_id: plain.id, confirmed: true, name: noRepo.name, goal: noRepo.goal };
+    await mcp(viewer, 'create_project', createInput, 403);
+    assert.equal((await mcp(cookie, 'read_project', { project_id: plain.id })).name, noRepo.name);
+    assert((await mcp(viewer, 'list_projects', {})).projects.some(p => p.id === plain.id));
+    await api('/projects/' + plain.id + '/delete-project', { cookie, body: { name: noRepo.name, revision: 0 } });
+    await mcp(cookie, 'create_project', createInput, 409);
+    const standalone = await mcp(cookie, 'create_project', { ...createInput, request_id: randomUUID() });
+    await api('/projects/' + standalone.id + '/delete-project', { cookie, body: { name: noRepo.name, revision: 0 } });
     const readOnly = await api(path, { cookie: viewer });
     assert.equal(readOnly.role, 'viewer');
     assert.deepEqual(readOnly.permissions, ['project.read', 'member.read']);
@@ -528,7 +539,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await settings(cookie, defaults);
     assert.deepEqual((await api(path, { cookie: viewer })).permissions, readOnly.permissions);
     await memberAction(tech, 'refresh', {}, 403);
-    const secondary = { title: 'Less rework', deadline: '2025-12-01', revision: (await get()).revision,
+    const secondary = { title: 'Less rework', days: 30, deadline: '2025-12-01', revision: (await get()).revision,
       standards: [{ type: 'observation', name: 'CSV', expected: 'No manual corrections' }] };
     await memberAction(editor, 'save-goal', secondary, 403);
     await act('save-goal', secondary);
@@ -651,6 +662,12 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
         '### ' + refundRequest + '\n- 场景：' + refundCriterion.scenario + '\n  预期结果：' + refundCriterion.expectedResult +
         '\n\n### Need net totals for reconciliation\n- 场景：Export orders for monthly reporting.\n  预期结果：Need net totals for reconciliation');
     }
+    const review = { draftId: draft.id, versionId: regenerated.versionId };
+    const question = { ...review, question: 'Include returns?', section: 'acceptance', kind: 'blocking' };
+    await memberAction(viewer, 'ask-question', question, 403);
+    const issue = await act('ask-question', question);
+    await act('decide-draft', { ...review, verdict: 'accepted', reason: 'Ready.' }, 409);
+    await act('answer-question', { ...review, question_id: issue.id, answer: 'Yes.' });
     await act('decide-draft', { draftId: draft.id, versionId: regenerated.versionId, verdict: 'accepted', reason: 'Ready.' });
     assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '待开发');
     const statusUpdate = { needId: first.id, revision: (await get()).revision, status: '已上线', reason: 'Verified production', release: '' };
@@ -681,7 +698,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await mcp(tech, 'refresh_delivery', { projectId: id, requestId: randomUUID() })).mode, 'requirements');
     Object.assign(state.pulls[takeover.number - 1], { state: 'merged', mergeSha: 'c'.repeat(40) });
     assert.equal((await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() })).mode, 'full');
-    const version = await mcp(cookie, 'read_approved_prd', { projectId: id, draftId: draft.id, versionId: regenerated.versionId });
+    const version = await mcp(cookie, 'read_approved_prd', { project_id: id, prd_id: draft.id });
     assert.equal(version.versionId, regenerated.versionId);
     assert.deepEqual(version.goals.map(g => g.primary), [true, false]);
     assert.equal(version.rationale, 'Refunds first');
@@ -842,6 +859,12 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       const serialized = JSON.stringify(stored);
       for (const raw of [md.name, html.name, md.base64, html.base64, note.text, '导出 & 检查', png]) assert(!serialized.includes(raw));
     });
+    const release = { ...review, url: 'https://example.com/releases/2' };
+    await memberAction(await login('reader'), 'record-release', release, 403);
+    const released = await act('record-release', release);
+    assert(released.count > 0);
+    await act('record-release', release, 409);
+    assert((await api(invite, { cookie: author })).followups.some(item => item.release === release.url));
     const deleting = await get();
     const confirmation = { name: deleting.name, revision: deleting.revision };
     await api(path + '/delete-project', { cookie: await login('editor'), body: confirmation, expected: 403 });

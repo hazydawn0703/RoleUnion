@@ -85,8 +85,8 @@ function disconnectControl(project, perform) {
 
 function deleteControl(project, onDeleted) {
   if (project.role !== 'owner') return null;
-  return details('删除项目', muted('仅工作区所有者可永久删除本项目的规划、访谈、需求、PRD、评审记录。用户提交链接立即失效，仓库和已提交的治理文档保留。此操作不可撤销。'),
-    submit('永久删除项目', async data => {
+  return details('删除项目', muted('删除后项目从工作区移除，提交链接立即失效。历史数据保留，仓库不受影响。工作台无法撤销。'),
+    submit('确认删除项目', async data => {
       if (data.get('name') !== project.name.replace(/\r\n?/g, '\n')) throw new Error('输入的项目名称不匹配。');
       await api('/projects/' + project.id + '/delete-project', { name: project.name, revision: project.revision });
       await onDeleted();
@@ -107,7 +107,14 @@ async function home(installUrl, selectedId, workspaceId = new URLSearchParams(lo
       button('角色权限', () => openSettings('roles')),
       canCreate && button(iconLabel('plus', '创建项目'), () => view(null, 'create'), 'primary')));
     if (mode === 'create') {
-      render(top, button('返回项目列表', () => view()), mcpConnection(installUrl, null, space));
+      render(top, button('返回项目列表', () => view()),
+        block(el('h2', {}, '从项目目标开始'), muted('无需关联仓库，创建后可以继续接入代码。'),
+          submit('创建项目', async data => {
+            const { id } = await api('/projects', { workspaceId: space.id, name: data.get('name'), goal: data.get('goal') });
+            await home(installUrl, id, space.id);
+          }, field('项目名称', input('name', '', { maxLength: 48 })),
+          field('项目目标', textarea('goal', '', { maxLength: 2000 })))),
+        mcpConnection(installUrl, null, space));
       return;
     }
     if (mode === 'edit') {
@@ -117,7 +124,7 @@ async function home(installUrl, selectedId, workspaceId = new URLSearchParams(lo
           name: data.get('name'), sources: plans.read(), revision: selected.revision,
         });
         await home(installUrl, selected.id, space.id);
-      }, field('项目名称', input('name', selected.name, { maxLength: 240 })), plans.controls);
+      }, field('项目名称', input('name', selected.name, { maxLength: 48 })), plans.controls);
       render(top, button('返回项目列表', () => view()), form);
       return;
     }
@@ -396,6 +403,24 @@ async function openProject(path, installUrl) {
       }));
   }
 
+  function discussion(draftId, versionId, questions = [], pending) {
+    const ref = { draftId, versionId };
+    const ask = pending && project.permissions.includes('project.deliver');
+    const answer = pending && project.permissions.includes('project.write');
+    return [
+      ...questions.map(q => block(identity(q.kind === 'blocking' ? '阻塞问题' : '建议', q.text),
+        q.answer ? identity('答复', q.answer.text) : answer && submit('答复问题', data =>
+          action('answer-question', { ...ref, question_id: q.id, answer: data.get('answer') }),
+        field('答复', textarea('answer', '', { maxLength: 1500 }))))),
+      ask && details('提出评审问题', submit('提交问题', data =>
+        action('ask-question', { ...ref, ...Object.fromEntries(data) }),
+      field('类型', el('select', { name: 'kind' }, el('option', { value: 'blocking' }, '阻塞评审'), el('option', { value: 'suggestion' }, '建议'))),
+      field('对应章节', el('select', { name: 'section' }, el('option', { value: 'general' }, '整体'),
+        el('option', { value: 'target_behavior' }, '目标行为'), el('option', { value: 'acceptance' }, '验收条件'))),
+      field('问题', textarea('question', '', { maxLength: 1500 })))),
+    ];
+  }
+
   function drafts() {
     if (!project.drafts.length) return block(el('h2', {}, '还没有 PRD'), muted('在产品规划中选择机会和解决方案，确认投入后即可起草。'));
     const draft = project.drafts.find(item => item.id === activeDraft) || project.drafts.at(-1);
@@ -440,6 +465,11 @@ async function openProject(path, installUrl) {
             '通过 RoleUnion MCP 为项目 ' + project.id + ' 的 PRD ' + draft.id + ' 版本 ' + version.id + ' 起草工程变更。')),
         version.blocked && el('div', { className: 'blocking-banner' }, '此版本缺少完整的影响范围或发生频率，已拦截评审与导出。补齐需求后，请重新生成 PRD。'),
         decision?.verdict === 'accepted' && !version.blocked && button(iconLabel('download', '导出 Markdown'), () => exportVersion(project, version), 'primary')),
+      version.id === latest.id && discussion(draft.id, version.id, draft.questions, !decision),
+      decision?.verdict === 'accepted' && !version.blocked && block(el('h2', {}, '上线与回访'),
+        draft.releases?.map(r => el('a', { href: r.url, target: '_blank', rel: 'noreferrer' }, date(r.at) + ' · ' + r.requests.length + ' 条回访')),
+        submit('登记发布并发起回访', data => action('record-release', { draftId: draft.id, versionId: version.id, url: data.get('url') }),
+          field('发布验证链接', input('url', '', { type: 'url', placeholder: 'https://…', maxLength: 1500 })))),
       version.id === latest.id && !decision && !version.blocked && block(
         details('编辑草案', submit(iconLabel('save', '保存新版本'), data => action('edit-draft', {
           draftId: draft.id, versionId: version.id, sections: Object.fromEntries(data),
@@ -499,7 +529,8 @@ async function openProject(path, installUrl) {
         block(el('h2', {}, '用户需求'), project.needs.length
           ? project.needs.map(need => row(el('span', {}, need.problem), badge(need.implementationStatus))) : muted('暂无需求')),
         block(el('h2', {}, 'PRD'), project.drafts.length
-          ? project.drafts.map(draft => details(draft.title, Object.entries(sections).map(([key, label]) => identity(label, draft[key]))))
+          ? project.drafts.map(draft => details(draft.title, Object.entries(sections).map(([key, label]) => identity(label, draft[key])),
+            discussion(draft.draftId, draft.versionId, draft.questions, draft.pending)))
           : muted('暂无 PRD')),
         block(el('h2', {}, '交付记录'), (project.changes || []).map(change =>
           el('a', { href: change.pull.url, target: '_blank', rel: 'noreferrer' }, '工程变更 #' + change.pull.number + ' · ' + change.pull.state)),

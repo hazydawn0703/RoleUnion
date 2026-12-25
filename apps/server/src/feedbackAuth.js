@@ -12,14 +12,15 @@ function prune(map) {
   for (const [key, value] of map) if (value.expires <= Date.now()) map.delete(key);
 }
 
-export function createFeedbackAuth({ origin, studioPath, providers }) {
+export function createFeedbackAuth({ origin, studioPath, providers, oauthPath, onSignIn }) {
   const sessions = new Map();
   const pending = new Map();
   function cookie(name, id, seconds) {
     return name + '=' + id + '; Path=' + studioPath + '/; HttpOnly; SameSite=Lax; Max-Age='
       + seconds + (new URL(origin).protocol === 'https:' ? '; Secure' : '');
   }
-  function establish(request, response, user) {
+  async function establish(request, response, user) {
+    if (onSignIn) await onSignIn(user);
     prune(sessions);
     sessions.delete(readCookie(request, sessionName));
     const id = nonce();
@@ -30,7 +31,7 @@ export function createFeedbackAuth({ origin, studioPath, providers }) {
     const session = sessions.get(readCookie(request, sessionName));
     return session && session.expires > Date.now() ? session.user : null;
   }
-  const callback = provider => origin + studioPath + '/api/feedback/' + provider + '/callback';
+  const callback = provider => origin + studioPath + oauthPath + '/' + provider + '/callback';
   return {
     establish, current,
     revoke(userId) {
@@ -64,7 +65,7 @@ export function createFeedbackAuth({ origin, studioPath, providers }) {
       try {
         requireThat(code && !params.has('error'), 400, '登录授权已取消。');
         const user = await providers[provider].identify({ code, verifier: flow.verifier, redirectUri: callback(provider) });
-        establish(request, response, user);
+        await establish(request, response, user);
       } catch {
         const query = new URLSearchParams({ error: provider, next: flow.next });
         response.writeHead(303, { location: studioPath + '/login?' + query }).end();

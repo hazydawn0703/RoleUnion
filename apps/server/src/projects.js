@@ -1,3 +1,5 @@
+import { projectFields, activeProject, deletionMatches, deletionRecord, questionFields, answerFields,
+  addQuestion, unresolved, registerRelease, releaseUrl } from './productRules.js';
 import { updateOpportunity, opportunityFor } from './portfolio.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -134,13 +136,13 @@ function publicConversation(conversation, project) {
 
 export function createProjects({ github, gitlab, deployKeys, analysis, storage }) {
   const workspaces = createWorkspaces(storage, github);
-  const all = () => storage.listProjects(workspace);
+  const all = () => storage.listProjects(workspace).filter(activeProject);
   const disconnecting = new Set();
   const repositoryWrites = new Set();
   const save = project => storage.saveProject(workspace, project);
   function read(id) {
     const project = storage.getProject(workspace, id);
-    requireThat(project, 404, '找不到项目。');
+    requireThat(activeProject(project), 404, '找不到项目。');
     return project;
   }
   function accessible(user, projectId, permission = 'project.read') {
@@ -178,13 +180,17 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
   }
   function view(project, user) {
     const actor = workspaces.authorize(user, project.owner, 'project.read');
-    const { id, name, repo, branch, sha, members, rolePermissions, operations, grouping, groupingHistory, governance, ...rest } = project;
+    const { id, name, repo, branch, sha, members, rolePermissions, operations, creation, grouping, groupingHistory, governance, ...rest } = project;
     const summary = { id, name, ...actor, workspace_id: project.owner, revision: project.revision };
     if (!actor.permissions.includes('project.write')) return {
       ...summary, approved: approved(project), plans: project.plans.filter(plan => plan.id === project.planId),
       takeover: Boolean(project.takeover), changes: project.changes?.map(({ pull }) => ({ pull })),
       goals: project.goals.map(goal => goal.versions.at(-1).title),
-      drafts: project.drafts.map(draft => draft.versions.at(-1).sections),
+      drafts: project.drafts.map(draft => {
+        const version = draft.versions.at(-1);
+        return { ...version.sections, draftId: draft.id, versionId: version.id,
+          pending: !draft.decisions.some(d => d.versionId === version.id), questions: draft.questions };
+      }),
       needs: project.needs.map(need => ({ id: need.id, problem: need.problem, implementation: need.implementation,
         implementationStatus: requirementView(project, need).implementationStatus })),
     };
@@ -436,20 +442,27 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
     async create(user, input, key) {
       const owner = z.string().min(1).parse(input.workspaceId);
       workspaces.authorize(user, owner, 'project.create');
+      const creation = digest(input);
       const existing = storage.getProject(workspace, key);
       if (existing) {
-        requireThat(existing.owner === owner && existing.creator === user.id, 409, '项目编号已使用。');
+        requireThat(activeProject(existing) && existing.creation === creation && existing.owner === owner && existing.creator === user.id, 409, '项目编号已使用。');
         return { id: existing.id };
       }
-      const { name, sources, repository } = z.object({ workspaceId: short, name: short, sources: sourcesSchema, repository: repoInput }).strict().parse(input);
-      const project = { id: key, workspace_id: workspace, owner, creator: user.id, name, repo: null, branch: null,
+      const data = z.union([
+        projectFields.extend({ workspaceId: short }),
+        z.object({ workspaceId: short, name: projectFields.shape.name, sources: sourcesSchema, repository: repoInput }).strict(),
+      ]).parse(input);
+      const { name, repository } = data;
+      const sources = repository ? data.sources : [{ type: 'inline', title: '项目目标', text: data.goal }];
+      const project = { id: key, creation, workspace_id: workspace, owner, creator: user.id, name, repo: null, branch: null,
         invite: randomUUID(), operations: {}, revision: 0, plans: [], conversations: [], needs: [],
         grouping: {}, groupingHistory: [], drafts: [], opportunities: [], goals: [], peers: {}, followups: [] };
       project.sources = sources;
-      await connectRepository(project, user, repository);
+      if (repository) await connectRepository(project, user, repository);
+      else await refresh(project, sources);
       workspaces.authorize(user, owner, 'project.create');
       const latest = storage.getProject(workspace, key);
-      requireThat(!latest || (latest.owner === owner && latest.creator === user.id), 409, '项目编号已使用。');
+      requireThat(!latest || (activeProject(latest) && latest.creation === creation && latest.owner === owner && latest.creator === user.id), 409, '项目编号已使用。');
       if (!latest) save(project);
       return { id: project.id };
     },
@@ -540,14 +553,14 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       if (command === 'delete-project') {
         const project = accessible(user, projectId, 'workspace.manage');
         const input = z.object({ name: short, revision: z.int().nonnegative() }).strict().parse(body);
-        requireThat(input.name === project.name, 422, '输入的项目名称不匹配。');
+        requireThat(deletionMatches(project, input.name), 422, '输入的项目名称不匹配。');
         requireThat(input.revision === project.revision, 409, '项目已更新，请刷新后重试。');
         requireThat(!repositoryWrites.has(projectId) && !workers.has(projectId)
           && !disconnecting.has(projectId), 409, '项目正在处理任务，请稍后再删除。');
-        storage.deleteProject(workspace, projectId);
+        save({ ...project, ...deletionRecord() });
         return { id: projectId };
       }
-      const delivery = ['start-change', 'refresh-delivery'].includes(command);
+      const delivery = ['start-change', 'refresh-delivery', 'ask-question'].includes(command);
       const load = () => {
         const project = accessible(user, projectId, delivery ? 'project.deliver' : 'project.write');
         if (['save-goal', 'review-goal', 'link-goal'].includes(command) ||
@@ -700,6 +713,20 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               delete project.pendingKey;
               return {};
             }
+            case 'record-release': {
+              const { draftId, versionId, url } = z.object({ draftId: id, versionId: id, url: releaseUrl }).parse(body);
+              const version = acceptedVersion(project, draftId, versionId);
+              const release = registerRelease(find(project.drafts, draftId),
+                version.context.parts.map(p => p.needId), url, user.id, now());
+              requireThat(release, 409, '本次发布已经登记。');
+              for (const request of release.requests) {
+                const item = find(project.needs, request.item);
+                const followupId = registerFollowup(project, item, url, request);
+                item.implementation = { status: '已上线', reason: version.sections.title, release: url, followupId, by: user.id, at: release.at };
+                (item.implementationHistory ??= []).push(item.implementation);
+              }
+              return { count: release.requests.length };
+            }
             case 'set-implementation': {
               const input = z.object({ needId: id, revision: z.int().nonnegative(), status: z.enum(implementationStatuses),
                 reason: short, release: z.string().trim().max(1000) }).parse(body);
@@ -724,7 +751,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               return {};
             }
             case 'edit-project': {
-              const input = z.object({ name: short, sources: sourcesSchema, revision: z.int().nonnegative() }).strict().parse(body);
+              const input = z.object({ name: projectFields.shape.name, sources: sourcesSchema, revision: z.int().nonnegative() }).strict().parse(body);
               requireThat(input.revision === project.revision, 409, '项目已更新，请刷新页面后重新编辑。');
               project.name = input.name;
               if (digest(input.sources) !== digest(project.sources)) {
@@ -818,6 +845,8 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               if (!input.draftId) project.drafts.push(draft);
               return { id: draft.id, versionId: version.id };
             }
+            case 'ask-question':
+            case 'answer-question':
             case 'edit-draft':
             case 'decide-draft': {
               const input = z.object({ draftId: id, versionId: id }).parse(body);
@@ -825,6 +854,18 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               const version = draft.versions.at(-1);
               for (const item of version.context.parts) { requireAssessment(item); requireAssessment(find(project.needs, item.needId)); }
               requireThat(version.id === input.versionId && !draft.decisions.some(item => item.versionId === version.id), 409, '该版本已被编辑或评审。');
+              if (command === 'ask-question') {
+                const question = z.object(questionFields).parse(body);
+                return { id: addQuestion(draft, { ...question, revision: version.id }, user.id, now()).id };
+              }
+              if (command === 'answer-question') {
+                const answer = z.object(answerFields).parse(body);
+                const question = find(draft.questions ?? [], answer.question_id);
+                requireThat(!question.answer, 409, '该问题已答复。');
+                question.answer = { text: answer.answer, by: user.id, at: now(), revision: version.id };
+                return {};
+              }
+              requireThat(!draft.questions?.some(unresolved), 409, '请先处理阻塞问题和待确认修订。');
               if (command === 'edit-draft' || body.verdict === 'accepted') {
                 const available = new Set(activeCandidates(project).map(c => c.id));
                 requireThat(version.context.candidateIds.every(id => available.has(id)), 409, '改动已更新，请重新生成。');
