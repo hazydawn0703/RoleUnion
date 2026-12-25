@@ -8,7 +8,7 @@ import { requirementView, implementationStatuses, removeUnreviewedDrafts, hasAss
 import { HttpError, requireThat } from './http.js';
 import { changeInput, proposeChange, proposeTakeover, refreshPull, takeoverInput } from './governance.js';
 
-import { messageInput } from './screenshots.js';
+import { messageInput, readDocuments } from './attachments.js';
 import { activeLink, canAnalyze, saveGoal, goalSnapshot, goalFor, manualLink, recordEvidence,
   recordReview, reviewData, pendingFollowups, registerFollowup, answerFollowup } from './goals.js';
 import { accepted, changePeer, matchNeed, gather, sourcesFor, lead, opportunityBoard, strategyKey } from './opportunities.js';
@@ -470,21 +470,25 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
     },
     start(userId, projectId, invite, key) {
       return mutate(() => invited(projectId, invite), `submitter/${userId}/${key}`, 'start', project => {
-        const conversation = { id: randomUUID(), userId, memory: '', imageCount: 0, createdAt: now(), messages: [], proposed: [] };
+        const conversation = { id: randomUUID(), userId, memory: '', createdAt: now(), messages: [], proposed: [] };
         project.conversations.push(conversation);
         return { id: conversation.id };
       });
     },
     message(userId, projectId, invite, conversationId, body, key) {
-      const { message, images } = messageInput.parse(body);
+      const { message, images, documents } = messageInput.parse(body);
       return mutate(() => invited(projectId, invite), `submitter/${userId}/${key}`, 'message/' + conversationId, async project => {
         const conversation = ownedConversation(project, userId, conversationId);
         requireThat(!conversation.items, 409, '此对话已提交。');
-        requireThat(conversation.imageCount + images.length <= 5, 422, '每段对话最多上传 5 张图片。');
         const userMessage = { role: 'user', text: message };
-        if (images.length) {
-          const { observations } = await callModel(() => analysis.inspectImages(images, message));
-          Object.assign(userMessage, { observations, imageCount: images.length });
+        if (images.length || documents.length) {
+          const used = conversation.messages.reduce((sum, m) => sum + (m.imageCount || 0) + (m.documentCount || 0), 0);
+          requireThat(used + images.length + documents.length <= 5, 422, '每段对话最多上传 5 个附件。');
+          const texts = readDocuments(documents);
+          const { observations } = await callModel(() => analysis.inspectAttachments(images, texts, message));
+          userMessage.observations = observations;
+          if (images.length) userMessage.imageCount = images.length;
+          if (documents.length) userMessage.documentCount = documents.length;
         }
         const history = [...conversation.messages.slice(-4), userMessage];
         const lookup = project.repo ? async action => {
@@ -504,7 +508,6 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
           502, '模型返回的引用无法在原话中找到，请重试。');
         conversation.messages.push(userMessage, { role: 'assistant', text: result.reply });
         conversation.memory = result.memory;
-        conversation.imageCount += images.length;
         conversation.proposed = result.needs;
         conversation.proposalId = randomUUID();
         return { id: conversation.id };

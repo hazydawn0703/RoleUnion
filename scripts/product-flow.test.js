@@ -16,6 +16,7 @@ import { createModel } from '../apps/server/src/llmAccess.js';
 import { HttpError } from '../apps/server/src/http.js';
 import { investigate } from '../apps/server/src/interview.js';
 import { createAnalysis } from '../apps/server/src/analysis.js';
+import { attachmentAccept, documentFormat, supportsAttachment } from '../apps/studio/src/attachmentTypes.js';
 
 test('workspace roles restrict configurable grants and keep viewer read-only even with invalid stored grants', () => {
   const roles = workspaceRoles();
@@ -35,6 +36,23 @@ const studio = '/apps/studio';
 const repo = { id: 501, name: 'example/store', branch: 'main', installation: 77 };
 const repoPolicy = 'We support finance reconciliation. Customer-facing quote export is out of scope.';
 const code = 'export function exportOrders() {\n  return ["order_id", "gross_total"];\n}\nconst action = button("Export orders", exportOrders);';
+
+test('Studio filters attachments by extension and rejects conflicting file types before upload', () => {
+  for (const [name, type, format] of [
+    ['screen.png', 'image/png'], ['screen.JPG', 'image/jpeg'], ['screen.jpeg', 'image/jpeg'], ['screen.webp', 'image/webp'],
+    ['brief.MD', '', 'Markdown'], ['plan.markdown', 'text/plain', 'Markdown'],
+    ['design.html', 'text/html', 'HTML'], ['demo.HTM', 'application/octet-stream', 'HTML'],
+  ]) {
+    const file = new File(['sample'], name, { type });
+    assert(attachmentAccept.split(',').includes(name.slice(name.lastIndexOf('.')).toLowerCase()), name);
+    assert(supportsAttachment(file), name);
+    assert.equal(documentFormat(file), format);
+  }
+  for (const [name, type] of [
+    ['report.pdf', 'image/png'], ['notes.md.exe', 'text/markdown'], ['photo.gif', 'image/gif'],
+    ['notes.txt', 'text/plain'], ['picture.png', 'image/jpeg'], ['notes.md', 'application/pdf'], ['page.html', 'image/webp'],
+  ]) assert.equal(supportsAttachment(new File(['sample'], name, { type })), false, name);
+});
 
 test('interview grounding accepts the visible Lucide action label', async () => {
   const path = 'src/pm.js';
@@ -75,6 +93,7 @@ const draftSections = {
 };
 const refundRequest = 'Finance exports orders monthly and needs refund lines.';
 const refundAnswer = 'For a partially refunded order, the CSV must show the exact refund amount.';
+const observations = 'Export orders button shows an error.';
 const refundCriterion = {
   scenario: 'Export a partially refunded order to CSV.',
   expectedResult: 'The CSV shows the exact refund amount.',
@@ -90,9 +109,10 @@ function fakeModel(state) {
     const { task, data } = JSON.parse(Array.isArray(messages[1].content) ? messages[1].content[0].text : messages[1].content);
     state.calls.push(task);
     let output;
-    if (task === 'inspect-images') {
-      assert(messages[1].content.slice(1).every(part => part.image_url.url.startsWith('data:image/png;base64,')));
-      output = { observations: 'Export orders button shows an error.' };
+    if (task === 'inspect-attachments') {
+      const content = messages[1].content;
+      state.inspection = { ...data, images: Array.isArray(content) ? content.slice(1).map(part => part.image_url.url) : [] };
+      output = { observations };
     } else if (task === 'clarify') {
       const schema = JSON.parse(messages[0].content.split('\n').at(-1));
       const contract = schema.anyOf?.[1] ?? schema;
@@ -100,6 +120,11 @@ function fakeModel(state) {
       assert.equal(contract.properties.needs.items.properties.quotes.type, 'array');
       assert(contract.properties.needs.items.required.includes('acceptanceCriteria'));
       const user = data.messages.at(-1).text;
+      if (!user) {
+        assert.equal(data.messages.at(-1).observations, observations);
+        output = { memory: 'Export error', reply: 'What should happen during export?', needs: [] };
+        return Response.json({ choices: [{ message: { content: JSON.stringify(output) } }] });
+      }
       if (user === refundRequest && schema.anyOf) {
         assert.deepEqual(Object.keys(data).sort(), ['memory', 'messages']);
         return Response.json({ choices: [{ message: { content: JSON.stringify({ lookup: 'export orders' }) } }] });
@@ -118,6 +143,7 @@ function fakeModel(state) {
         }] };
       output.memory = data.memory || user;
       assert(data.messages.length <= 5);
+      if (user === 'Quote attachment') output.needs[0].quotes = [state.inspection.documents[0].text];
       if (user === refundAnswer) {
         assert.equal(data.memory, refundRequest);
         Object.assign(output.needs[0], {
@@ -196,7 +222,7 @@ function fakeModel(state) {
   } });
 }
 
-test('GitHub project, conversation clarification, planning gate, code evidence, grouping and PRD decisions', async () => {
+test('GitHub project, conversation clarification, planning gate, code evidence, grouping and PRD decisions', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'roleunion-test-'));
   const state = { sha: 'a'.repeat(40), calls: [], opens: 0, blocked: false, policy: repoPolicy, pulls: [], pullFiles: new Map() };
   const git = {
@@ -321,6 +347,8 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await start();
     assert.match(await (await request('/')).text(), /RoleUnion/);
     assert.match(await (await fetch(address + studio + '/')).text(), /提交需求/);
+    assert.equal((await fetch(address + studio + '/attachmentTypes.js')).status, 200);
+    assert.equal((await fetch(address + workspace + '/attachmentTypes.js')).status, 404);
     for (const path of ['/pm.js', '/app.js', '/api/projects', '/api/auth/login', '/mcp', '/projects/' + randomUUID()]) {
       assert.equal((await fetch(address + studio + path)).status, 404, path);
     }
@@ -766,6 +794,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await api(invite, { cookie: author })).latest, thread.split('/').at(-1));
     for (let i = 15; i < 32; i++) await send('Follow-up ' + i);
     await send('Export crashes and I need refund lines', Array(5).fill(png));
+    assert.deepEqual(state.inspection.images, Array(5).fill(png));
     await send('One more', [png], 422);
     const mixed = await api(thread, { cookie: author });
     assert.deepEqual(mixed.proposed.map(item => item.kind), ['bug', 'request']);
@@ -774,6 +803,45 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(saved.bugs[0].problem, 'Export crashes');
     assert(!saved.needs.some(n => n.kind === 'bug'));
     assert.equal((await api(thread, { cookie: author })).outcomes[0].status, 'reported');
+    await t.test('Studio reads Markdown and HTML alongside screenshots and persists only attachment observations and counts', async () => {
+      const created = await api(conversations, { cookie: author, body: { userId: 'password:participant@example.org' }, expected: 201 });
+      const chat = conversations + '/' + created.id;
+      const upload = (documents, images = [], message = '', expected = 200) =>
+        api(chat + '/message', { cookie: author, body: { message, images, documents }, expected });
+      const file = (name, content) => ({ name, base64: Buffer.from(content).toString('base64') });
+      const md = file('notes.MD', '# 退款对账');
+      const html = file('page.html', '<body><style>body{color:red}</style><script>alert(1)</script>'
+        + '<p><a href="https://example.org/private">导出 &amp; 检查</a></p><img src="private.png">'
+        + '<table><tr><td>USD</td><td>15</td></tr></table><button>保存</button><button>取消</button></body>');
+      const before = state.calls.length;
+      for (const invalid of [
+        file('file.txt', 'Text'), file('bad.md', [0xff]), file('binary.md', [0, 65]),
+        file('empty.markdown', ' \n\t'), file('empty.htm', '<script>alert(1)</script>'),
+        file('large.html', ' '.repeat(2 * 1024 * 1024) + '<p>Export</p>'), { name: 'file.md', base64: 'invalid!' },
+      ]) await upload([invalid], [], '', 422);
+      await upload([file('one.md', 'a'.repeat(30_000)), file('two.md', 'b'.repeat(30_001))], [], '', 422);
+      await upload([md], Array(5).fill(png), '', 422);
+      assert.equal(state.calls.length, before);
+
+      await upload([md]);
+      const note = { name: md.name, text: '# 退款对账' };
+      assert.deepEqual(state.inspection, { message: '', documents: [note], images: [] });
+      assert.deepEqual((await api(chat, { cookie: author })).proposed, []);
+      assert.match((await upload([md], [], 'Quote attachment', 502)).error, /原话/);
+      await upload([md, html], [png, png], 'Check export');
+      assert.deepEqual(state.inspection, { message: 'Check export', images: [png, png],
+        documents: [note, { name: html.name, text: '导出 & 检查\n\nUSD\n15\n\n保存\n取消' }] });
+      await upload([md], [], '', 422);
+      await upload([], [png], '', 422);
+
+      const stored = new FileStorage(directory).getProject('discovery', id).conversations.find(c => c.id === created.id);
+      assert.deepEqual(stored.messages.filter(m => m.role === 'user'), [
+        { role: 'user', text: '', documentCount: 1, observations },
+        { role: 'user', text: 'Check export', documentCount: 2, imageCount: 2, observations },
+      ]);
+      const serialized = JSON.stringify(stored);
+      for (const raw of [md.name, html.name, md.base64, html.base64, note.text, '导出 & 检查', png]) assert(!serialized.includes(raw));
+    });
     const deleting = await get();
     const confirmation = { name: deleting.name, revision: deleting.revision };
     await api(path + '/delete-project', { cookie: await login('editor'), body: confirmation, expected: 403 });
