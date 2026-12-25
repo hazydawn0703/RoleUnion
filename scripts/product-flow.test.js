@@ -10,11 +10,24 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { FileStorage } from '../packages/storage/src/fileStorage.js';
 import { createRoleUnionServer } from '../apps/server/src/server.js';
+import { rolePermissions, roleSettings, workspaceRoles } from '../apps/server/src/workspaceRoles.js';
 import { createLoginProviders } from '../apps/server/src/loginProviders.js';
 import { createModel } from '../apps/server/src/llmAccess.js';
 import { HttpError } from '../apps/server/src/http.js';
 import { investigate } from '../apps/server/src/interview.js';
 import { createAnalysis } from '../apps/server/src/analysis.js';
+
+test('workspace roles restrict configurable grants and keep viewer read-only even with invalid stored grants', () => {
+  const roles = workspaceRoles();
+  assert.deepEqual(roles.map(r => [r.id, r.label]), [
+    ['admin', '管理员'], ['editor', '编辑'], ['operator', '交付成员'], ['viewer', '只读成员'],
+  ]);
+  assert.deepEqual(roles.map(r => r.configurable.length), [3, 3, 1, 0]);
+  const invalid = { admin: [], editor: [], operator: [], viewer: rolePermissions('owner') };
+  assert.equal(roleSettings.safeParse({ workspace_id: 'test', roles: invalid }).success, false);
+  assert.deepEqual(rolePermissions('viewer', invalid), ['project.read', 'member.read']);
+  assert.deepEqual(rolePermissions('admin', invalid), ['project.read', 'member.read', 'member.manage']);
+});
 
 const origin = 'http://localhost:8787';
 const workspace = '/workspace';
@@ -296,6 +309,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     }
   }
   const attach = (cookie, fields, expected) => mcp(cookie, 'connect_repository', {
+    ...(fields.projectId ? {} : { workspaceId: 'owner' }),
     repository: repo.name, baseSha: state.sha, confirmed: true, mode: 'requirements', requestId: randomUUID(), ...fields,
   }, expected);
 
@@ -437,38 +451,49 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert(waiting.needs[0].analysis);
     assert(state.calls.includes('select-files'));
     await attach(cookie, { projectId: id }, 409);
-    await act('invite-member', { login: 'tech', role: 'connector' });
-    await act('invite-member', { login: 'editor', role: 'editor' });
     const memberAction = (cookie, command, body, expected) => api(path + '/' + command, { cookie, body, expected });
-    assert.equal((await api(path, { cookie: tech })).offeredRole, 'connector');
-    await attach(tech, { projectId: id }, 403);
-    await memberAction(other, 'accept-invite', {}, 404);
-    await memberAction(tech, 'accept-invite', {});
-    await memberAction(editor, 'accept-invite', {});
-    assert.deepEqual(Object.keys(await api(path, { cookie: tech })).sort(), ['id','name','repo','branch','sha','role','revision','permissions'].sort());
+    const workspaceFor = async cookie => (await api('/workspaces', { cookie })).find(w => w.id === 'owner');
+    const manage = async (actor, command, body = {}, expected) => api('/workspace/' + command, {
+      cookie: actor, body: { workspace_id: 'owner', revision: (await workspaceFor(cookie)).revision, ...body }, expected,
+    });
     const viewer = await login('reader');
-    await act('invite-member', { login: 'reader', role: 'viewer' });
-    assert.deepEqual((await api(path, { cookie: viewer })).permissions, []);
-    await memberAction(viewer, 'accept-invite', {});
+    const admin = await login('manager');
+    for (const [login, role, actor] of [['tech', 'operator', tech], ['editor', 'editor', editor], ['reader', 'viewer', viewer], ['manager', 'admin', admin]]) {
+      await manage(cookie, 'invite-member', { login, role });
+      assert.equal((await workspaceFor(actor)).offered.id, role);
+      await api(path, { cookie: actor, expected: 404 });
+      await manage(actor, 'accept-invite');
+    }
+    await manage(other, 'accept-invite', {}, 404);
+    await manage(cookie, 'invite-member', { login: 'other', role: 'owner' }, 422);
     const readOnly = await api(path, { cookie: viewer });
-    assert.deepEqual(Object.keys(readOnly).sort(), ['approved', 'id', 'name', 'needs', 'permissions', 'role']);
     assert.equal(readOnly.role, 'viewer');
-    for (const command of ['edit-project', 'refresh', 'decide-draft', 'invite-member', 'delete-project', 'set-role-permissions']) {
+    assert.deepEqual(readOnly.permissions, ['project.read', 'member.read']);
+    assert(!readOnly.invite && !readOnly.members && !readOnly.conversations && !readOnly.repo);
+    for (const command of ['edit-project', 'refresh', 'decide-draft', 'delete-project', 'refresh-delivery']) {
       await memberAction(viewer, command, {}, 403);
     }
-    const defaults = (await get()).rolePermissions;
-    const reduced = { revision: (await get()).revision, editor: [], connector: [] };
-    await memberAction(editor, 'set-role-permissions', reduced, 403);
-    await act('set-role-permissions', { ...reduced, viewer: ['review'] }, 422);
-    await act('set-role-permissions', { ...reduced, editor: ['repository'] }, 422);
-    await act('set-role-permissions', reduced);
-    await act('set-role-permissions', reduced, 409);
+    await manage(viewer, 'invite-member', { login: 'other', role: 'viewer' }, 403);
+    const settings = (actor, roles, expected) => manage(actor, 'set-role-permissions', { roles }, expected);
+    const defaults = Object.fromEntries((await workspaceFor(cookie)).roles.filter(r => r.configurable.length).map(r => [r.id, r.configurable]));
+    const reduced = { admin: [], editor: [], operator: [] };
+    await settings(editor, reduced, 403);
+    await settings(admin, reduced, 403);
+    await settings(cookie, { ...reduced, viewer: ['project.write'] }, 422);
+    await settings(cookie, { ...reduced, operator: ['project.create'] }, 422);
+    await manage(admin, 'invite-member', { login: 'other', role: 'editor' });
+    await settings(cookie, { ...defaults, admin: [] });
+    await manage(other, 'accept-invite', {}, 410);
+    await manage(admin, 'set-member-role', { id: 'reader', role: 'editor' }, 403);
+    await manage(cookie, 'remove-member', { id: 'other' });
+    await settings(cookie, reduced);
     await memberAction(editor, 'refresh', {}, 403);
     await memberAction(editor, 'decide-draft', {}, 403);
-    await memberAction(tech, 'disconnect-repository', {}, 403);
-    await attach(tech, { projectId: id }, 403);
-    await act('set-role-permissions', { revision: (await get()).revision, ...defaults });
-    assert.deepEqual((await api(path, { cookie: viewer })).permissions, []);
+    await memberAction(tech, 'refresh-delivery', {}, 403);
+    await attach(editor, { name: 'Blocked', sources: create.sources }, 403);
+    await attach(editor, { projectId: id }, 403);
+    await settings(cookie, defaults);
+    assert.deepEqual((await api(path, { cookie: viewer })).permissions, readOnly.permissions);
     await memberAction(tech, 'refresh', {}, 403);
     const secondary = { title: 'Less rework', deadline: '2025-12-01', revision: (await get()).revision,
       standards: [{ type: 'observation', name: 'CSV', expected: 'No manual corrections' }] };
@@ -481,12 +506,11 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await get()).name, 'Finance');
     assert.equal((await get()).sources[0].title, 'Finance priorities');
     await memberAction(editor, 'edit-project', edit, 409);
-    await memberAction(editor, 'invite-member', { login: 'other', role: 'editor' }, 403);
-    await attach(editor, { projectId: id }, 403);
-
-    await attach(tech, { projectId: id }, 409);
+    await manage(editor, 'invite-member', { login: 'other', role: 'editor' }, 403);
+    await attach(editor, { projectId: id }, 409);
+    await attach(tech, { projectId: id }, 403);
     await when(project => project.candidates.length === 1);
-    const { projectId: secondId } = await attach(editor, { name: 'Second', sources: create.sources });
+    const { projectId: secondId } = await attach(editor, { workspaceId: 'editor', name: 'Second', sources: create.sources });
     assert.deepEqual(new Set((await api('/projects', { cookie: editor })).map(p => p.id)), new Set([id, secondId]));
     assert.equal((await api('/projects/' + secondId, { cookie: editor })).name, 'Second');
     await api('/projects/' + secondId, { cookie, expected: 404 });
@@ -501,7 +525,17 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await api('/projects/' + secondId, { cookie: editor })).repo, null);
     state.blocked = false;
     await attach(editor, { projectId: secondId });
-    await act('remove-member', { id: 'tech' });
+    const shared = await attach(editor, { name: 'Shared', sources: create.sources });
+    const sharedPath = '/projects/' + shared.projectId;
+    assert.equal((await api(sharedPath, { cookie: viewer })).role, 'viewer');
+    assert.equal((await api(sharedPath, { cookie })).role, 'owner');
+    await api(sharedPath + '/delete-project', { cookie: editor, body: { name: 'Shared', revision: 0 }, expected: 403 });
+    await settings(cookie, reduced);
+    await api(sharedPath + '/refresh', { cookie: editor, body: {}, expected: 403 });
+    assert.equal((await api('/projects/' + secondId, { cookie: editor })).role, 'owner');
+    await settings(cookie, defaults);
+    await api(sharedPath + '/delete-project', { cookie, body: { name: 'Shared', revision: 0 } });
+    await manage(cookie, 'remove-member', { id: 'tech' });
     await api(path, { cookie: tech, expected: 404 });
     await submit('Need net totals for reconciliation');
     const rejected = await submit('Need customer quote export');
@@ -566,14 +600,14 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await get()).followups.length, 1);
     assert.equal((await get()).followups[0].versions.length, 2);
     assert.equal((await get()).needs[1].implementationStatus, '待开发');
-    await act('invite-member', { login: 'tech', role: 'connector' });
-    await memberAction(tech, 'accept-invite', {});
+    await manage(cookie, 'invite-member', { login: 'tech', role: 'operator' });
+    await manage(tech, 'accept-invite');
     const spec = { path: 'RoleUnion/specs/orders.md', content: '# Orders\n\n## 行为\n\nFinance can export.\n\n## 验收场景\n\nExports contain net totals.' };
     const takeover = await mcp(cookie, 'propose_takeover', { projectId: id, requestId: randomUUID(),
       confirmed: true, baseSha: state.sha, specifications: [spec], agents: '# Rules', transition: 'Adopt order specs', retireOpenSpec: true });
     assert.equal(takeover.state, 'open');
     assert(state.pullFiles.get(takeover.number).some(file => file.content === null && file.path === 'openspec/specs/orders/spec.md'));
-    assert.equal((await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() })).mode, 'requirements');
+    assert.equal((await mcp(tech, 'refresh_delivery', { projectId: id, requestId: randomUUID() })).mode, 'requirements');
     Object.assign(state.pulls[takeover.number - 1], { state: 'merged', mergeSha: 'c'.repeat(40) });
     assert.equal((await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() })).mode, 'full');
     const version = await mcp(cookie, 'read_approved_prd', { projectId: id, draftId: draft.id, versionId: regenerated.versionId });

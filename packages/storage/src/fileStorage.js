@@ -35,6 +35,16 @@ export class FileStorage {
     return join(this.baseDir, 'workspaces', workspace_id);
   }
 
+  workspaces() {
+    const file = join(this.baseDir, 'workspaces.json');
+    return existsSync(file) ? readJsonFile(file) : [];
+  }
+
+  saveWorkspace(workspace) {
+    const others = this.workspaces().filter(item => item.id !== workspace.id);
+    this.atomicWrite(join(this.baseDir, 'workspaces.json'), [...others, workspace]);
+  }
+
   projectsDir(workspace_id) {
     return join(this.workspaceDir(workspace_id), 'projects');
   }

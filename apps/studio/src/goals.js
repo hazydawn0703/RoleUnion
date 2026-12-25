@@ -102,7 +102,7 @@ function goalCard(project, goal, action, navigate) {
     project.followups.filter(f => f.versions.includes(version.id)).map(f => identity(f.problem,
       f.answer ? f.answer.result + ' · ' + f.answer.note : '未回复'))),
   running && details('目标复盘', button('生成 AI 复盘建议', () => run('assess-goal')),
-    project.role === 'owner' && submit('确认复盘决定', data => run('review-goal', Object.fromEntries(data)),
+    project.permissions.includes('member.manage') && submit('确认复盘决定', data => run('review-goal', Object.fromEntries(data)),
       field('负责人决定', choice('decision', ['继续投入', '调整方向', '确认完成', '终止目标'].map(v => [v, v]))),
       field('判断依据', textarea('reason', '', { rows: 2 })), field('下一步', input('next')))),
   goal.analysis && identity(goal.analysis.revision === project.revision ? 'AI 复盘建议' : '上次建议 · 项目已有更新', goal.analysis.text),
@@ -119,14 +119,14 @@ function goalCard(project, goal, action, navigate) {
   history.length > 0 && details('目标历史版本', history.map(v => details(v.title + ' · ' + date(v.at),
     v.standards.map(s => standardRow(s, goal.evidence.filter(e => e.versionId === v.id))),
     project.followups.filter(f => f.versions.includes(v.id)).map(f => identity(f.problem, f.answer?.result || '未回复'))))),
-  running && project.role === 'owner' && details('调整目标和成功标准', goalForm(project, action, goal)));
+  running && project.permissions.includes('member.manage') && details('调整目标和成功标准', goalForm(project, action, goal)));
 }
 
 export function goalBoard(project, action, navigate) {
   const goals = project.goals.slice().sort((a, b) => Number(Boolean(b.review.events.length)) - Number(Boolean(a.review.events.length)));
   return [block(el('h2', {}, '产品目标'), muted('先定义希望改善的结果和成功标准，再对照用户反馈决定投入。'),
-    project.role === 'owner' ? (goals.length ? details('新建目标', goalForm(project, action)) : goalForm(project, action))
-      : !goals.length && muted('等待项目负责人启用目标。')),
+    project.permissions.includes('member.manage') ? (goals.length ? details('新建目标', goalForm(project, action)) : goalForm(project, action))
+      : !goals.length && muted('等待工作区所有者或管理员启用目标。')),
   ...goals.map(g => goalCard(project, g, action, navigate))];
 }
 
@@ -185,7 +185,7 @@ export function linkControls(project, need, action) {
         primary, related: data.getAll('related').filter(key => key !== primary),
       }) });
     }, field('操作', choice('mode', [['assign', '指定目标'], ['pool', '移入机会池并暂停自动关联'],
-      ...(project.role === 'owner' ? [['extract', '提取评估，暂不生成 PRD']] : []), ['auto', '恢复自动匹配']])),
+      ...(project.permissions.includes('member.manage') ? [['extract', '提取评估，暂不生成 PRD']] : []), ['auto', '恢复自动匹配']])),
     field('主目标', choice('primary', [['none', '未指定'], ...options], link?.primary)),
     options.length > 0 && row(options.map(([key, label]) => el('label', { className: 'goal-check' },
       el('input', { type: 'checkbox', name: 'related', value: key, checked: link?.related.includes(key) }), '关联 · ' + label))),

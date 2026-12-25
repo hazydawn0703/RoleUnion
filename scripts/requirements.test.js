@@ -166,7 +166,7 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
   const act = (command, body) => projects.action(owner, projectId, command, body, randomUUID());
   const valid = { impact: { level: 'team', description: 'Finance team', quote: 'Finance team' }, frequency: { level: 'daily', description: 'Daily', quote: 'Daily' } };
   try {
-    await projects.create(owner, { name: 'Project', repository: { repoId: 11, installation: 1, branch: 'main' }, sources: [{ type: 'repository', path: 'plan.md' }] }, projectId);
+    await projects.create(owner, { workspaceId: owner.id, name: 'Project', repository: { repoId: 11, installation: 1, branch: 'main' }, sources: [{ type: 'repository', path: 'plan.md' }] }, projectId);
     const project = storage.getProject('discovery', projectId);
     const decision = { id: randomUUID(), planId: project.planId, verdict: 'accepted' };
     const part = { id: partId, kind: 'change', title: 'Change', references: [{ path: 'src/code.js', start: 1, end: 2, excerpt: 'code' }] };

@@ -4,7 +4,7 @@ import { requireThat } from './http.js';
 const lifetime = 8 * 3600;
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 
-export function createAuth({ secret, origin, workspacePath, github }) {
+export function createGithubAuth({ secret, origin, workspacePath, github }) {
   const users = new Map();
   const mcpSessions = new Map();
   const secure = new URL(origin).protocol === 'https:';

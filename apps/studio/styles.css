@@ -37,7 +37,13 @@ input:not([type="checkbox"]), textarea, select {
   width: 100%; padding: 9px 11px; border: 1px solid #b9c9c0; border-radius: 8px; background: #fff; color: inherit;
 }
 input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); }
-label.permission-option { display: flex; align-items: center; gap: 8px; padding: 6px 0; cursor: pointer; }
+.role-matrix { overflow-x: auto; }
+.role-matrix table { width: 100%; border-collapse: collapse; }
+.role-matrix th, .role-matrix td { min-width: 84px; padding: 14px 8px; border-bottom: 1px solid var(--line); text-align: center; }
+.role-matrix th:first-child { min-width: 200px; text-align: left; }
+.role-matrix th p { font-weight: 400; margin: 4px 0 0; }
+.role-matrix td { color: var(--accent); font-weight: 700; }
+.role-matrix input { cursor: pointer; }
 textarea { resize: vertical; }
 label { display: grid; gap: 5px; font-weight: 500; }
 label > input, label > select, label > textarea { font-weight: 400; }
