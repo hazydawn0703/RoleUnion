@@ -27,8 +27,10 @@ export function implementationStatus(project, need) {
   const planning = need.decisions.at(-1);
   if (planning?.planId !== project.planId) return '待评审';
   if (planning.verdict === 'rejected') return '已拒绝';
-  if (need.analysis?.sha !== project.sha || need.analysis?.decisionId !== planning.id) return '待评审';
-  const parts = need.analysis?.parts.filter(part => part.kind === 'change') || [];
+  const source = need.opportunityId ? project.needs.find(n => n.opportunityId === need.opportunityId &&
+    n.decisions.at(-1)?.planId === project.planId && n.decisions.at(-1)?.verdict === 'accepted') : need;
+  if (source?.analysis?.sha !== project.sha || source?.analysis?.decisionId !== source?.decisions.at(-1)?.id) return '待评审';
+  const parts = source.analysis?.parts.filter(part => part.kind === 'change') || [];
   const decisions = new Map();
   for (const draft of project.drafts) {
     const version = draft.versions.at(-1);
@@ -37,6 +39,7 @@ export function implementationStatus(project, need) {
     const decision = draft.decisions.find(d => d.versionId === version.id);
     if (!decision) continue;
     for (const item of version.context.parts) {
+      if (item.needId !== need.id) continue;
       if (!decisions.has(item.id) || decisions.get(item.id).at < decision.at) decisions.set(item.id, decision);
     }
   }

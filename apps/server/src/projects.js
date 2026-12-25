@@ -1,3 +1,4 @@
+import { updateOpportunity, opportunityFor } from './portfolio.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { measureAnalysis, measureRepository } from './analysisMetrics.js';
@@ -10,7 +11,7 @@ import { changeInput, proposeChange, proposeTakeover, refreshPull, takeoverInput
 import { messageInput } from './screenshots.js';
 import { activeLink, canAnalyze, saveGoal, goalSnapshot, goalFor, manualLink, recordEvidence,
   recordReview, reviewData, pendingFollowups, registerFollowup, answerFollowup } from './goals.js';
-import { accepted, changePeer, matchNeed } from './opportunities.js';
+import { accepted, changePeer, matchNeed, gather, sourcesFor, lead, opportunityBoard, strategyKey } from './opportunities.js';
 import { createWorkspaces } from './workspaces.js';
 
 const workspace = 'discovery';
@@ -49,7 +50,7 @@ function activeCandidates(project) {
   if (!project.repo) return [];
   const byPart = new Map();
   for (const need of project.needs) {
-    if (!hasAssessment(need) || !canAnalyze(project, need) || decisionFor(project, need)?.verdict !== 'accepted'
+    if (!hasAssessment(need) || !lead(project, need) || !canAnalyze(project, need) || decisionFor(project, need)?.verdict !== 'accepted'
       || need.analysis?.sha !== project.sha || need.analysis.decisionId !== decisionFor(project, need).id) continue;
     for (const part of need.analysis.parts) {
       if (part.kind === 'change') byPart.set(part.id, { need, part });
@@ -69,7 +70,8 @@ function activeCandidates(project) {
 function draftContext(project, candidateIds, primary) {
   const active = activeCandidates(project);
   const selected = candidateIds.map(id => find(active, id, '改动已变化，请重新选择。'));
-  const parts = selected.flatMap(candidate => candidate.parts.map(({ need, part }) => ({
+  const parts = selected.flatMap(candidate => candidate.parts.flatMap(({ need: source, part }) => sourcesFor(project, source).map(need => ({
+    opportunityId: need.opportunityId,
     id: part.id,
     candidateId: candidate.id,
     needId: need.id,
@@ -83,12 +85,18 @@ function draftContext(project, candidateIds, primary) {
     planning: decisionFor(project, need),
     link: activeLink(project, need),
     part,
-  })));
+  }))));
   const needIds = new Set(parts.map(part => part.needId));
   const unresolved = project.needs.filter(need => needIds.has(need.id))
-    .flatMap(need => need.analysis.parts.filter(part => part.kind === 'verify')
+    .flatMap(need => (need.analysis?.parts ?? []).filter(part => part.kind === 'verify')
       .map(part => ({ needId: need.id, title: part.title, reason: part.reason, references: part.references })));
-  return { parts, unresolved, planId: project.planId, sha: project.sha, candidateIds,
+  const opportunities = [...new Set(parts.map(p => p.opportunityId))].map(key => {
+    const o = project.opportunities?.find(o => o.id === key);
+    const decision = o?.history.findLast(e=>e.type === '决策');
+    requireThat(o?.stage === '投入' && decision?.strategy === strategyKey(project) && decision.primary === parts.find(p=>p.opportunityId === key).link?.primary, 409, '请先由负责人在产品规划中确认机会投入。');
+    return { id: o.id, title: o.title, decision };
+  });
+  return { parts, opportunities, unresolved, planId: project.planId, sha: project.sha, candidateIds,
     goals: goalSnapshot(project, parts, primary) };
 }
 
@@ -162,6 +170,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         implementationStatus: requirementView(project, need).implementationStatus })),
     };
     return { ...rest, ...summary, repo, branch, sha, multiRepository: Boolean(inventoryScope(repo)),
+      opportunities: opportunityBoard(project),
       goals: project.goals.map(goal => ({ ...goal, review: reviewData(project, goal) })),
       needs: project.needs.map(need => ({ ...requirementView(project, need),
         link: accepted(project, need) ? activeLink(project, need) : null,
@@ -251,9 +260,10 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
     requireAssessment(need);
     const decision = decisionFor(project, need);
     requireThat(decision?.verdict === 'accepted', 409, '先确认需求符合当前规划。');
-    if (!inventoryScope(project.repo) && need.analysis?.sha === project.sha && need.analysis.decisionId === decision.id) return need.analysis;
+    if (!need.work.refresh && !inventoryScope(project.repo) && need.analysis?.sha === project.sha && need.analysis.decisionId === decision.id) return need.analysis;
     const { problem, context, outcome, quotes } = need;
-    const input = { problem, context, outcome, quotes };
+    const input = { problem, context, outcome, quotes, opportunity: opportunityFor(project,need)?.title,
+      evidence: sourcesFor(project,need).slice(-30).map(({ problem, context, outcome, quotes }) => ({ problem, context, outcome, quotes })) };
     const snapshot = await measureRepository(project.repo.name, () => openSnapshot(project, project.sha, need.work.accountId));
     let contextFiles;
     try {
@@ -306,6 +316,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               const decision = await classify(current, need);
               if (decision.verdict === 'accepted') {
                 await matchNeed(current, need, data => callModel(() => analysis.matchGoals(data)), queue);
+                gather(current, need);
               }
               return {};
             });
@@ -315,7 +326,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               const decision = decisionFor(current, need);
               requireThat(decision, 409, '规划已更新。');
               requireThat(need.work.id === queued.work.id, 409, '任务已更新。');
-              const eligible = decision.verdict === 'accepted' && canAnalyze(current, need);
+              const eligible = decision.verdict === 'accepted' && canAnalyze(current, need) && lead(current, need);
               if (eligible && !current.repo) {
                 need.work.status = 'waiting-repository';
               } else {
@@ -411,7 +422,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       const { name, sources, repository } = z.object({ workspaceId: short, name: short, sources: sourcesSchema, repository: repoInput }).strict().parse(input);
       const project = { id: key, workspace_id: workspace, owner, creator: user.id, name, repo: null, branch: null,
         invite: randomUUID(), operations: {}, revision: 0, plans: [], conversations: [], needs: [],
-        grouping: {}, groupingHistory: [], drafts: [], goals: [], peers: {}, followups: [] };
+        grouping: {}, groupingHistory: [], drafts: [], opportunities: [], goals: [], peers: {}, followups: [] };
       project.sources = sources;
       await connectRepository(project, user, repository);
       workspaces.authorize(user, owner, 'project.create');
@@ -514,7 +525,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       const delivery = ['start-change', 'refresh-delivery'].includes(command);
       const load = () => {
         const project = accessible(user, projectId, delivery ? 'project.deliver' : 'project.write');
-        if (['save-goal', 'review-goal'].includes(command) || (command === 'link-goal' && body.mode === 'extract')) {
+        if (['save-goal', 'review-goal', 'opportunity', 'link-goal'].includes(command)) {
           workspaces.authorize(user, project.owner, 'member.manage');
         }
         return project;
@@ -534,10 +545,35 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       let result;
       try {
         result = await mutate(load, user.id + '/' + key, command, async project => {
-          if (['save-goal', 'link-goal', 'link-peer', 'record-evidence', 'assess-goal', 'review-goal'].includes(command)) {
+          if (['save-goal', 'link-goal', 'record-evidence', 'assess-goal', 'review-goal'].includes(command)) {
             requireThat(body.revision === project.revision, 409, '项目已更新，请刷新后核对证据。');
           }
           switch (command) {
+            case 'opportunity': {
+              const strategy = strategyKey(project);
+              const board = opportunityBoard(project);
+              await updateOpportunity(project, project.needs, board, body, user.id, strategy, data => callModel(() =>
+                analysis.opportunityAdvice({ ...data, goals: project.goals.filter(g => [data.primary,...data.related].includes(g.id))
+                  .map(g => g.versions.at(-1)), strategy: project.plans.find(p => p.id === project.planId).sources,
+                  analysis: project.needs.find(n => n.id === data.pending[0])?.analysis?.summary })));
+              if (body.operation === 'move') {
+                const item = find(project.needs,body.source);
+                const old = board.find(o => o.id === body.id);
+                const peer = sourcesFor(project,item).find(n => n !== item);
+                if (peer) {
+                  requireThat(activeLink(project,peer)?.primary === activeLink(project,item)?.primary,409,'请先统一主目标。');
+                  changePeer(project,{needId:item.id,peerId:peer.id,connected:true},user.id);
+                }
+                for (const id of old.pending.filter(k => k !== item.id)) changePeer(project,{needId:item.id,peerId:id,connected:false},user.id);
+                for (const n of project.needs.filter(n => old.pending.includes(n.id) || n.opportunityId === item.opportunityId)) {
+                  if (lead(project,n)) queue(n);
+                }
+              } else if (body.operation === 'decide') {
+                const item = project.needs.find(n => n.opportunityId === body.id && lead(project,n));
+                if (item && canAnalyze(project,item) && !item.analysis) queue(item);
+              }
+              return {};
+            }
             case 'save-goal': {
               const goal = saveGoal(project, body, user.id);
               project.needs.filter(n => {
@@ -548,14 +584,14 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               return { id: goal.id };
             }
             case 'link-goal': {
-
-              const need = manualLink(project, body, user.id);
-              queue(need);
+              const need = find(project.needs,body.needId);
+              for (const member of sourcesFor(project,need)) {
+                manualLink(project,{ ...body, needId: member.id },user.id);
+                gather(project,member);
+                queue(member);
+              }
               return {};
             }
-            case 'link-peer':
-              changePeer(project, body, user.id);
-              return {};
             case 'record-evidence':
               recordEvidence(goalFor(project, body), body, user.id);
               return {};
@@ -645,9 +681,13 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
                 422, '已上线需求必须填写 HTTPS 发布或部署验证链接。');
               const need = find(project.needs, input.needId);
               requireAssessment(need);
-              const followupId = input.status === '已上线' ? registerFollowup(project, need, input.release) : null;
-              need.implementation = { status: input.status, reason: input.reason, release: input.release, followupId, by: user.id, at: now() };
-              (need.implementationHistory ??= []).push(need.implementation);
+              const members = body.opportunityId ? sourcesFor(project,need) : [need];
+              if (body.opportunityId) requireThat(body.opportunityId === need.opportunityId && members.length,409,'机会已更新。');
+              for (const item of members) {
+                const followupId = input.status === '已上线' ? registerFollowup(project, item, input.release) : null;
+                item.implementation = { status: input.status, reason: input.reason, release: input.release, followupId, by: user.id, at: now() };
+                (item.implementationHistory ??= []).push(item.implementation);
+              }
               return {};
             }
             case 'connect-repository': {
@@ -673,7 +713,10 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
             case 'process': {
               const need = find(project.needs, id.parse(body.needId));
               requireAssessment(need);
-              if (need.work?.status !== 'queued') queue(need);
+              if (need.work?.status !== 'queued') {
+                queue(need);
+                need.work.refresh = true;
+              }
               return { id: need.id };
             }
             case 'decide-fit': {
@@ -719,9 +762,9 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
                 if (draft.id === input.draftId) return false;
                 const latest = draft.versions.at(-1);
                 if (draft.decisions.some(d => d.versionId === latest.id && d.verdict !== 'accepted')) return false;
-                return latest.context.parts.length === selected.size && latest.context.parts.every(p => selected.has(p.id))
+                return latest.context.parts.length === context.parts.length && latest.context.parts.every(p => selected.has(p.id))
                   && digest(latest.context.goals) === digest(context.goals)
-                  && latest.context.parts.every(p => context.parts.some(part => part.id === p.id && part.link.id === p.link.id));
+                  && latest.context.parts.every(p => context.parts.some(part => part.id === p.id && part.needId === p.needId && part.link.id === p.link.id));
               });
               if (shared) return { id: shared.id, versionId: shared.versions.at(-1).id, shared: true };
               const needs = new Map(context.parts.map(part => [part.needId, part]));
@@ -783,7 +826,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
           if (current.needs.some(n => n.work?.status === 'queued')) runQueue(projectId);
         }
       }
-      if (['save-goal', 'link-goal', 'complete-assessment', 'process', 'decide-fit', 'connect-repository', 'refresh', 'edit-project'].includes(command)) runQueue(projectId);
+      if (['opportunity','save-goal', 'link-goal', 'complete-assessment', 'process', 'decide-fit', 'connect-repository', 'refresh', 'edit-project'].includes(command)) runQueue(projectId);
       return result;
     },
   };

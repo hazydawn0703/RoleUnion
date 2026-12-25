@@ -1,7 +1,7 @@
 import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
 
 import { invitation, settings } from './workspaceSettings.js';
-import { goalBoard, opportunityBoard, linkControls, describe } from './goals.js';
+import { goalBoard, opportunityBoard, describe } from './goals.js';
 
 const fit = { accepted: '符合规划', rejected: '已拒绝', review: '待产品经理裁定' };
 const prdStatus = { accepted: '已采纳', rejected: '已拒绝', returned: '已退回' };
@@ -281,7 +281,7 @@ async function openProject(path, installUrl) {
         message.observations && identity('截图观察', message.observations))));
   }
 
-  function needCard(need) {
+  function needCard(need, planning = false) {
     if (need.blocked) return block(row(badge('已拦截 · 使用信息不完整', 'rejected'), muted('暂停分析、评审和开发')), el('h2', {}, need.problem),
       identity('使用场景', need.context), feedbackEvidence(need),
       details('记录用户补充信息', muted('请先与用户确认，再如实记录原话。'),
@@ -314,8 +314,8 @@ async function openProject(path, installUrl) {
         identity('使用场景的发生频率', need.assessment?.frequency.description || '待用户补充')),
       need.assessment && details('评分依据', muted('影响范围与频率各 1–5 档，相乘后 × 4，最高 100 分。'),
         el('blockquote', {}, need.assessment.impact.quote), el('blockquote', {}, need.assessment.frequency.quote)),
-      details('更新实现状态', submit('保存实现状态', data => action('set-implementation', {
-        ...Object.fromEntries(data), needId: need.id, revision: project.revision,
+      planning && details('更新实现状态', submit('保存实现状态', data => action('set-implementation', {
+        ...Object.fromEntries(data), needId: need.id, opportunityId: need.opportunityId, revision: project.revision,
       }), field('实现状态', el('select', { name: 'status' }, implementationStatuses.map(status =>
         el('option', { value: status, selected: status === need.implementationStatus }, status)))),
       field('变更说明', input('reason', '', { maxLength: 240 })),
@@ -323,7 +323,7 @@ async function openProject(path, installUrl) {
       need.implementationHistory?.length && details('实现状态历史', need.implementationHistory.map(item =>
         identity(item.status + ' · ' + date(item.at), item.reason + (item.release ? '\n' + item.release : '')))),
       feedbackEvidence(need),
-      active?.verdict === 'accepted' && linkControls(project, need, action),
+      !planning && need.opportunityId && identity('已归集', project.opportunities.find(o => o.id === need.opportunityId)?.title || '待重新评估'),
       project.followups.filter(f => f.needId === need.id).map(f => identity('回访 · ' + date(f.at),
         f.answer ? f.answer.result + ' · ' + f.answer.note : '未回复')),
       decision && details('规划判断与历史', ...need.decisions.map(item => el('div', { className: 'evidence' },
@@ -338,10 +338,10 @@ async function openProject(path, installUrl) {
       failed && analysisUsage(need.work.metrics),
       running && muted('正在处理，可刷新查看结果。'),
       need.work?.status === 'waiting-repository' && muted('等待连接仓库，接入后将自动分析此需求。'),
-      !running && (failed || !active || (project.repo && (need.link?.primary || need.link?.mode === 'extract') && (!currentAnalysis || project.multiRepository)))
+      !running && (failed || !active || (active?.verdict === 'accepted' && !need.opportunityId) || (planning && project.repo && (need.link?.primary || need.link?.mode === 'extract')))
         && button(failed ? iconLabel('rotate-cw', '重试处理') : active ? iconLabel('refresh-cw', '刷新代码分析') : iconLabel('list-checks', '判断规划符合度'),
           () => action('process', { needId: need.id })),
-      currentAnalysis && details('代码分析 · ' + analysis.parts.length + ' 项', muted(analysis.summary),
+      planning && currentAnalysis && details('代码分析 · ' + analysis.parts.length + ' 项', muted(analysis.summary),
         analysisUsage(analysis.metrics),
         analysis.coverage.repositories && muted('候选仓 ' + analysis.coverage.candidateRepositories + ' 个 · 证据 ' + analysis.coverage.evidence + ' 处'),
         muted('读取 ' + analysis.coverage.filesRead + ' 个文件 · ' + analysis.sha.slice(0, 8)),
@@ -500,10 +500,10 @@ async function openProject(path, installUrl) {
     }
     const invite = new URL(studioPath + '/submit/' + project.id + '/' + project.invite, location.origin).href;
     const currentPlan = project.plans.find(item => item.id === project.planId);
-    const pool = project.needs.filter(n => n.opportunity);
+    const pool = project.opportunities.filter(o => !o.primary || ['观察','暂缓'].includes(o.stage));
     const tabs = [
       ['planning', 'target', '产品规划', project.goals.filter(g => g.status === 'active').length],
-      ['needs', 'messages-square', '用户需求', project.needs.length],
+      ['needs', 'messages-square', '反馈收件箱', project.needs.filter(n => (!project.opportunities.some(o => o.id === n.opportunityId) || n.work?.status === 'failed') && !['已上线','已拒绝'].includes(n.implementationStatus)).length],
       ['bugs', 'bug', '缺陷', project.bugs?.length || 0],
       ['candidates', 'layers', '候选改动', project.candidates.length],
       ['drafts', 'file-text', 'PRD 草案', project.drafts.length],
@@ -519,17 +519,17 @@ async function openProject(path, installUrl) {
           identity(source.path || source.title, source.text))),
         project.permissions.includes('project.write') && submit(iconLabel('save', '保存规划'), () => action('refresh', { sources: plans.read() }), plans.controls),
         project.repo && project.permissions.includes('project.write') && button(iconLabel('refresh-cw', '刷新当前仓库与规划'), () => action('refresh', {})))),
-        ...opportunityBoard(project, pool, needCard)];
+        ...opportunityBoard(project, action, navigate, needCard)];
     } else if (tab === 'needs' && focusId) {
-      content = [button('返回全部需求', () => navigate('needs')), ...project.needs.filter(n => n.id === focusId).map(needCard)];
+      content = [button('返回全部需求', () => navigate('needs')), ...project.needs.filter(n => n.id === focusId).map(n => needCard(n))];
     } else if (tab === 'needs') {
       const visible = project.needs.filter(need => needFilter === 'all' || (needFilter === 'blocked' && need.blocked)
-        || (needFilter === 'active' ? !['已上线', '已拒绝'].includes(need.implementationStatus) : need.implementationStatus === needFilter));
+        || (needFilter === 'active' ? (!project.opportunities.some(o => o.id === need.opportunityId) || need.work?.status === 'failed') && !['已上线', '已拒绝'].includes(need.implementationStatus) : need.implementationStatus === needFilter));
       content = [field('实现状态筛选', el('select', { 'aria-label': '实现状态筛选', onchange: event => { needFilter = event.target.value; view(); } },
         [['active', '待处理'], ['blocked', '被拦截 · 待补齐'], ['all', '全部'], ...implementationStatuses.map(s => [s, s])]
           .map(([value, label]) => el('option', { value, selected: needFilter === value }, label)))),
-      muted('按优先级从高到低排列。缺少影响范围或发生频率的需求会被拦截。'),
-      ...(visible.length ? visible.sort((a, b) => (b.priorityScore ?? -1) - (a.priorityScore ?? -1)).map(needCard)
+      muted('优先处理待补充、待确认或归集失败的反馈。已归集的证据可在全部反馈中查阅。'),
+      ...(visible.length ? visible.sort((a, b) => (b.priorityScore ?? -1) - (a.priorityScore ?? -1)).map(n => needCard(n))
         : [block(el('h2', {}, '暂无符合筛选条件的需求'))])];
     } else if (tab === 'bugs') {
       content = project.bugs?.length ? project.bugs.slice().reverse().map(bug => block(
@@ -576,7 +576,7 @@ async function openProject(path, installUrl) {
           show('已复制需求链接。');
         }, 'primary'), el('a', { href: invite, target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '打开用户入口')))),
       el('div', { className: 'workspace-summary' }, identity('待复盘目标', project.goals.filter(g => g.review.events.length).length),
-        identity('机会池需求', pool.length), identity('候选改动', project.candidates.length),
+        identity('观察中的机会', pool.length), identity('候选改动', project.candidates.length),
         identity('已采纳 PRD', project.drafts.filter(d => d.decisions.at(-1)?.verdict === 'accepted').length)),
       blocked > 0 && el('div', { className: 'blocking-banner' }, iconLabel('circle-alert', blocked + ' 条需求缺少使用信息，已暂停后续处理。'), button('查看待补齐需求', () => { needFilter = 'blocked'; tab = 'needs'; view(); })),
       !project.repo && el('div', { className: 'connection-banner' }, '仓库未关联，代码分析与治理同步已停止。历史记录仍可查看。'),
