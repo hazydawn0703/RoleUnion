@@ -526,7 +526,22 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
 
     assert.equal(first.link.related[0], project.goals[1].id);
     assert.equal(Object.values(project.peers).length, 1);
-    const [left, right] = project.candidates;
+    assert.equal(project.opportunities.length, 1);
+    const grouped = project.opportunities[0];
+    assert.equal(grouped.members.length, 2);
+    assert.equal(project.candidates.length, 1);
+    await act('draft', { revision: (await get()).revision, rationale: 'No investment', candidates: [project.candidates[0].id] },409);
+    const split = { operation: 'move', id: grouped.id, source: grouped.members[1].id, destination: null,
+      revision: grouped.revision, reason:'Separate scopes' };
+    await memberAction(editor, 'opportunity', split, 403);
+    await act('opportunity',split);
+    const separated = await when(p => p.candidates.length === 2 && p.needs.every(n=>n.work.status === 'done'));
+    await act('opportunity',split,409);
+    for (const o of separated.opportunities) {
+      await act('opportunity',{ id:o.id, revision:o.revision, operation:'decide', stage:'投入', title:o.title,
+        reason:'Finance reconciliation', revisit:'Check next month' });
+    }
+    const [left, right] = separated.candidates;
     const part = right.parts[0].part;
     assert.equal(part.suggestedMerge, left.id);
     const discarded = await act('draft', { revision: (await get()).revision, rationale: 'Refunds first', candidates: [right.id] });

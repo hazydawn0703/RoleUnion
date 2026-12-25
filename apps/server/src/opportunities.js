@@ -1,3 +1,38 @@
+import { collect, opportunityFor, portfolio, paused } from './portfolio.js';
+
+export const strategyKey = project => JSON.stringify([project.planId, activeGoals(project).map(g => current(g).id)]);
+export function opportunityBoard(project) {
+  const owners = new Map(project.conversations.map(c => [c.id,c.userId]));
+  return portfolio(project, project.needs.filter(n => accepted(project,n)).map(n => {
+    const reply = project.followups.find(f => f.id === n.implementation?.followupId)?.answer;
+    return { id: n.id, title: n.problem, opportunityId: n.opportunityId, user: owners.get(n.conversationId),
+      at: n.submittedAt, link: activeLink(project,n), open: true, quotes: n.quotes, outcome: n.outcome,
+      impact: ['individual','team','teams','organization','ecosystem'].indexOf(n.assessment?.impact.level)+1,
+      frequency: ['rare','monthly','weekly','daily','continuous'].indexOf(n.assessment?.frequency.level)+1,
+      result: reply?.result, unresolved: ['仍未解决','部分解决'].includes(reply?.result) ? reply.at : undefined };
+  }), strategyKey(project));
+}
+
+export function sourcesFor(project, need) {
+  return project.needs.filter(n => (n === need || (need.opportunityId && n.opportunityId === need.opportunityId))
+    && accepted(project,n));
+}
+
+export function gather(project, need) {
+  const related = project.needs.filter(n => n !== need && accepted(project,n) &&
+    project.peers[[need.id,n.id].sort().join('/')]?.connected &&
+    activeLink(project,n)?.primary === activeLink(project,need)?.primary);
+  const o = collect(project, need, need.problem, related);
+  const anchor = sourcesFor(project, need)[0];
+  if (anchor !== need && activeLink(project,anchor)?.by !== 'model' && !need.links.some(l => l.by !== 'model')) {
+    const link = activeLink(project,anchor);
+    if (link) setLink(project,need,{ mode: link.mode, primary: link.primary, related: link.related, reason: link.reason },link.by);
+  }
+  return o;
+}
+export function lead(project, need) {
+  return !paused(opportunityFor(project,need)) && sourcesFor(project,need)[0] === need;
+}
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { activeGoals, activeLink, current, setLink } from './goals.js';

@@ -1,3 +1,4 @@
+import { advicePrompt, adviceSchema } from './portfolio.js';
 import { z } from 'zod';
 import { interview, investigate, inspectRelated } from './interview.js';
 import { assessmentSchema } from './requirements.js';
@@ -69,12 +70,15 @@ export function createAnalysis(model) {
       }
       return { ...result, evidence };
     },
+    opportunityAdvice(data) {
+      return model('opportunity-advice', advicePrompt, data, adviceSchema);
+    },
     matchGoals(data) {
       return model('match-goals', [
         'Use the accepted strategy decision and its evidence as constraints. Match the need to active goals without re-deciding strategy. Ordered matches: primary first.',
         'Only match when a specific success standard is supported by a verbatim substring of one of need.quotes.',
         'Use exact supplied IDs. Similar language or a peer match alone is insufficient. Return empty matches when uncertain.',
-        'For the same underlying problem link peers using one exact quote from each side. Do not combine their acceptance decisions.',
+        'Only when the problem, intended outcome and scenario match, group peers into ONE product opportunity using one exact quote from each side. Do not combine their acceptance decisions.',
         'When unmatched propose an adjustment to a relevant goal (suggestGoal) or null for a new direction. Explain in reason.',
         'Return {matches:[{goalId,standardId,quote,reason}],peers:[{needId,quote,peerQuote}],suggestGoal:string|null,reason}.',
       ].join(' '), data, z.object({
