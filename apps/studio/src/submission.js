@@ -1,9 +1,27 @@
+import { attachmentAccept, documentFormat, supportsAttachment } from './attachmentTypes.js';
 import { createWhaleStage } from './whaleStage.js';
 import { api as request, badge, block, button, clearNotice, currentPath, el, heading, icon, iconLabel, identity, muted, render, row, show, submit, textarea } from './ui.js';
 
 const statuses = {
   reported: '缺陷已登记', queued: '等待判断', review: '等待产品经理确认', accepted: '已接纳', rejected: '未接纳',
 };
+
+const supportedFormats = '支持 PNG、JPG/JPEG、WebP 图片和 Markdown（.md、.markdown）、HTML（.html、.htm）文件。';
+const attachmentHelp = supportedFormats + '每段对话最多 5 个附件，每个最多 2 MiB。文档须为 UTF-8，每条消息的文档正文合计最多 6 万字符。';
+
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('附件读取失败，请重新选择。'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function attachmentNote({ imageCount, documentCount, observations }) {
+  const counts = [imageCount && imageCount + ' 张截图', documentCount && documentCount + ' 份文档'].filter(Boolean);
+  if (counts.length) return muted([counts.join('、'), observations].filter(Boolean).join(' · '));
+}
 
 // Some mobile browsers resize only the visual viewport for the on-screen keyboard.
 function fitKeyboard() {
@@ -38,6 +56,7 @@ async function openSubmission() {
   })));
   const stage = createWhaleStage(info.name, file => {
     files = files.filter(item => item !== file);
+    clearNotice();
     attempt = null;
     view();
   });
@@ -79,10 +98,15 @@ async function openSubmission() {
     const content = [];
     let composer;
     if (active) {
-      const visible = attempt ? [...messages, { role: 'user', text: attempt.text, imageCount: attempt.files.length || undefined }] : messages;
+      const visible = [...messages];
+      if (attempt) {
+        const documentCount = attempt.files.filter(documentFormat).length;
+        visible.push({ role: 'user', text: attempt.text, imageCount: attempt.files.length - documentCount, documentCount });
+      }
       history = el('ol', { className: 'messages', 'aria-label': '对话记录' },
         visible.map(message => el('li', { className: message.role },
-          el('strong', { className: 'message-author' }, message.role === 'user' ? '你' : '小鲸'), el('div', {}, el('p', {}, message.text), message.imageCount && muted(message.imageCount + ' 张截图 · ' + (message.observations || '分析中'))))),
+          el('strong', { className: 'message-author' }, message.role === 'user' ? '你' : '小鲸'),
+          el('div', {}, message.text && el('p', {}, message.text), attachmentNote(message)))),
         attempt && el('li', { className: 'reply-status', role: 'status' },
           sending ? '正在梳理你的反馈…' : '发送未完成，请重试。'));
     }
@@ -117,14 +141,22 @@ async function openSubmission() {
             show('反馈已提交。');
           }, 'primary')), muted('如有出入，请在下方继续说明。')));
       }
-      const used = messages.reduce((sum, item) => sum + (item.imageCount || 0), 0);
-      const picker = el('input', { type: 'file', hidden: true, multiple: true, accept: 'image/png,image/jpeg,image/webp',
-        disabled: sending || used + files.length >= 5, onchange: event => {
+      const used = messages.reduce((sum, item) => sum + (item.imageCount || 0) + (item.documentCount || 0), 0);
+      const remaining = 5 - used - files.length;
+      const picker = el('input', { type: 'file', hidden: true, multiple: true, accept: attachmentAccept,
+        disabled: sending || remaining <= 0, onchange: event => {
           const selected = [...event.target.files];
-          if (used + files.length + selected.length > 5 || selected.some(file =>
-            file.size > 2 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))) {
-            show('每段对话最多 5 张 PNG、JPEG 或 WebP 图片，每张最多 2 MiB。', true);
+          const unsupported = selected.find(file => !supportsAttachment(file));
+          if (unsupported) {
+            show('不支持“' + unsupported.name + '”的文件格式。' + supportedFormats, true);
+          } else if (selected.length > remaining) {
+            show('本段对话还可以添加 ' + remaining + ' 个附件，请重新选择。', true);
+          } else if (selected.some(file => file.size > 2 * 1024 * 1024)) {
+            show('每个附件最多 2 MiB，请压缩或拆分后再上传。', true);
+          } else if (selected.some(file => !file.size)) {
+            show('附件为空，请重新选择。', true);
           } else {
+            clearNotice();
             files = [...files, ...selected];
             attempt = null;
           }
@@ -133,9 +165,9 @@ async function openSubmission() {
       const attachments = el('div', { className: 'attachments' },
         picker,
         el('button', { type: 'button', className: 'attach-button', disabled: picker.disabled,
-          'aria-label': '添加截图', 'aria-describedby': 'attachment-help',
-          title: '添加截图 · 最多 5 张，每张最多 2 MiB', onclick: () => picker.click() }, icon('plus')),
-        el('small', { id: 'attachment-help' }, (used + files.length) + '/5 张截图 · 每张最多 2 MiB'));
+          'aria-label': '添加附件', 'aria-describedby': 'attachment-help',
+          title: attachmentHelp, onclick: () => picker.click() }, icon('plus')),
+        el('small', { id: 'attachment-help' }, '已添加 ' + (used + files.length) + ' 个附件。' + attachmentHelp));
       const messageInput = textarea('message', draft, {
         id: 'message', required: !files.length, rows: 1, maxLength: 4000, readOnly: sending,
         oninput: event => {
@@ -149,7 +181,7 @@ async function openSubmission() {
             if (!sending && (draft.trim() || files.length)) form.requestSubmit();
           }
         },
-        placeholder: active ? '继续对话…' : '向小鲸描述问题，或添加截图',
+        placeholder: (active ? '继续补充' : '描述问题') + (remaining > 0 ? '，可上传截图、MD 或 HTML 文件' : '…'),
         'aria-label': active ? '继续输入消息' : '反馈内容',
       });
       const action = icon(sending ? 'loader-circle' : 'arrow-up');
@@ -167,13 +199,15 @@ async function openSubmission() {
             const result = await api(path + '/conversations', { userId: info.userId });
             id = result.id;
           }
-          const images = await Promise.all(files.map(file => new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = () => reject(new Error('图片读取失败，请重新选择。'));
-            reader.readAsDataURL(file);
-          })));
-          await api(path + '/conversations/' + id + '/message', { message: text, images }, attempt.key);
+          const images = [];
+          const documents = [];
+          const urls = await Promise.all(files.map(readFile));
+          files.forEach((file, index) => {
+            const url = urls[index];
+            if (documentFormat(file)) documents.push({ name: file.name, base64: url.slice(url.indexOf(',') + 1) });
+            else images.push(url);
+          });
+          await api(path + '/conversations/' + id + '/message', { message: text, images, documents }, attempt.key);
           conversation = await api(path + '/conversations/' + id);
           sentFiles = [...sentFiles, ...files];
           files = [];

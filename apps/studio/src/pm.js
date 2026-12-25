@@ -277,7 +277,7 @@ async function openProject(path, installUrl) {
     return details('用户原话和对话', item.quotes.map(quote => el('blockquote', {}, quote)),
       conversation.messages.map(message => el('div', {},
         identity(message.role === 'user' ? '用户' : 'RoleUnion', message.text),
-        message.observations && identity('截图观察', message.observations))));
+        message.observations && identity('附件摘要', message.observations))));
   }
 
   function needCard(need, planning = false) {

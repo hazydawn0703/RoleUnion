@@ -1,3 +1,4 @@
+import { documentFormat } from './attachmentTypes.js';
 import { el, icon, iconLabel } from './ui.js';
 
 const viewingTime = 1650;
@@ -9,12 +10,12 @@ export function createWhaleStage(projectName, removeFile) {
   const speech = el('p', { className: 'whale-speech', 'aria-live': 'polite' });
   const caption = el('span', { className: 'stage-caption', role: 'status' });
   const count = el('span', { className: 'frame-count' });
-  const reel = el('div', { className: 'filmstrip', role: 'group', 'aria-label': '会话截图' });
+  const reel = el('div', { className: 'filmstrip', role: 'group', 'aria-label': '会话附件' });
   const scene = el('div', { className: 'gallery-room' }, track, actor,
     el('div', { className: 'wall-note' }, el('strong', {}, '小鲸'), speech), count);
   const node = el('section', { className: 'whale-stage', 'aria-label': '小鲸活动区' },
     el('header', { className: 'stage-heading' }, el('h1', {}, projectName), caption), scene, reel);
-  let pictures = [];
+  let slides = [];
   let selected;
   let timer;
   let state = {};
@@ -24,14 +25,19 @@ export function createWhaleStage(projectName, removeFile) {
     timer = undefined;
   }
 
-  function makePicture(file) {
-    const url = URL.createObjectURL(file);
-    const frame = el('figure', { className: 'gallery-frame' }, el('img', { src: url, alt: '截图：' + file.name }));
+  function makeSlide(file) {
+    const format = documentFormat(file);
+    const url = format ? null : URL.createObjectURL(file);
+    const frame = el('figure', { className: 'gallery-frame' },
+      url ? el('img', { src: url, alt: '截图：' + file.name })
+        : el('figcaption', { className: 'document-card' }, icon('file-text'),
+          el('small', {}, format),
+          el('strong', { title: file.name }, file.name)));
     const preview = el('button', { type: 'button', title: file.name, 'aria-label': file.name, onclick: () => {
       stopTour();
       selected = selected === file && !state.files.length ? undefined : file;
       paint();
-    } }, el('img', { src: url, alt: '' }), el('span', {}, file.name));
+    } }, url ? el('img', { src: url, alt: '' }) : icon('file-text'), el('span', {}, file.name));
     const remove = el('button', { type: 'button', className: 'remove-frame', 'aria-label': '移除 ' + file.name,
       onclick: () => removeFile(file) }, icon('x'));
     const tile = el('div', { className: 'film-tile' }, preview, remove);
@@ -39,33 +45,36 @@ export function createWhaleStage(projectName, removeFile) {
   }
 
   function paint() {
-    const index = pictures.findIndex(item => item.file === selected);
+    const index = slides.findIndex(item => item.file === selected);
     const gallery = index >= 0;
+    const doc = gallery && documentFormat(selected);
     scene.dataset.mode = gallery ? 'gallery' : 'conversation';
     const [symbol, label] = state.failed ? ['circle-alert', '等待重试'] : state.submitted ? ['circle-check', '反馈已提交']
-      : timer ? ['scan-eye', '正在看图'] : state.sending ? ['ellipsis', '正在思考']
+      : timer ? ['scan-eye', doc ? '正在读文档' : '正在看图'] : state.sending ? ['ellipsis', '正在思考']
+      : doc ? ['file-text', '文档信息']
       : gallery ? ['images', '截图预览'] : state.ready ? ['list-checks', '等待确认'] : ['ear', '正在听'];
     if (caption.textContent !== label) caption.replaceChildren(...iconLabel(symbol, label));
     const line = state.failed ? '刚才没有发送成功，可以再试一次。'
+      : doc ? (timer ? '我在阅读文档…' : '正在查看文档')
       : gallery ? (timer ? '我在逐张查看截图…' : '正在查看截图')
       : state.sending ? '让我想一想…' : state.submitted ? '收到，你可以在这里查看处理结果。'
       : state.reply || '你在哪个页面遇到了问题？';
     if (speech.textContent !== line) speech.textContent = line;
     track.hidden = count.hidden = !gallery;
-    reel.hidden = !pictures.length;
-    if (gallery) count.textContent = (index + 1) + ' / ' + pictures.length;
-    pictures.forEach((picture, i) => {
-      picture.frame.dataset.position = i < index ? 'before' : i > index ? 'after' : 'current';
-      picture.frame.setAttribute('aria-hidden', String(i !== index));
-      picture.preview.setAttribute('aria-pressed', String(i === index));
-      picture.remove.hidden = !state.files.includes(picture.file);
-      picture.remove.disabled = state.sending;
+    reel.hidden = !slides.length;
+    if (gallery) count.textContent = (index + 1) + ' / ' + slides.length;
+    slides.forEach((slide, i) => {
+      slide.frame.dataset.position = i < index ? 'before' : i > index ? 'after' : 'current';
+      slide.frame.setAttribute('aria-hidden', String(i !== index));
+      slide.preview.setAttribute('aria-pressed', String(i === index));
+      slide.remove.hidden = !state.files.includes(slide.file);
+      slide.remove.disabled = state.sending;
     });
   }
 
   function advance() {
     timer = setTimeout(() => {
-      const next = pictures[pictures.findIndex(item => item.file === selected) + 1];
+      const next = slides[slides.findIndex(item => item.file === selected) + 1];
       if (next) {
         selected = next.file;
         actor.getAnimations({ subtree: true }).forEach(animation => { animation.currentTime = 0; });
@@ -82,17 +91,17 @@ export function createWhaleStage(projectName, removeFile) {
     const begin = next.sending && !state.sending;
     const finished = !next.sending && state.sending;
     const files = [...next.sentFiles, ...next.files];
-    if (files.length !== pictures.length || files.some((file, i) => pictures[i].file !== file)) {
-      const previous = pictures;
-      pictures = files.map(file => previous.find(picture => picture.file === file) ?? makePicture(file));
-      for (const picture of previous) if (!files.includes(picture.file)) URL.revokeObjectURL(picture.url);
-      track.replaceChildren(...pictures.map(picture => picture.frame));
-      reel.replaceChildren(...pictures.map(picture => picture.tile));
+    if (files.length !== slides.length || files.some((file, i) => slides[i].file !== file)) {
+      const previous = slides;
+      slides = files.map(file => previous.find(slide => slide.file === file) ?? makeSlide(file));
+      for (const slide of previous) if (slide.url && !files.includes(slide.file)) URL.revokeObjectURL(slide.url);
+      track.replaceChildren(...slides.map(slide => slide.frame));
+      reel.replaceChildren(...slides.map(slide => slide.tile));
       if (!files.includes(selected)) selected = next.files[0];
       if (next.files.length && !state.files?.length) selected = next.files[0];
     }
     state = next;
-    if (begin || next.failed || next.submitted || !pictures.length) stopTour();
+    if (begin || next.failed || next.submitted || !slides.length) stopTour();
     if (begin) {
       selected = next.files[0];
       if (selected) advance();
@@ -102,7 +111,7 @@ export function createWhaleStage(projectName, removeFile) {
 
   function dispose() {
     stopTour();
-    pictures.forEach(picture => URL.revokeObjectURL(picture.url));
+    for (const slide of slides) if (slide.url) URL.revokeObjectURL(slide.url);
   }
   return { node, update, dispose };
 }
