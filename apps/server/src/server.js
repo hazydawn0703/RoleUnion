@@ -41,6 +41,7 @@ const assets = {
   '/app.js': ['text/javascript', new URL('src/app.js', studio)],
   '/pm.js': ['text/javascript', new URL('src/pm.js', studio)],
   '/workspaceSettings.js': ['text/javascript', new URL('src/workspaceSettings.js', studio)],
+  '/solutionFields.js': ['text/javascript', new URL('src/solutionFields.js', studio)],
   '/goals.js': ['text/javascript', new URL('src/goals.js', studio)],
   '/ui.js': ['text/javascript', new URL('src/ui.js', studio)],
   '/styles.css': ['text/css', new URL('styles.css', studio)],

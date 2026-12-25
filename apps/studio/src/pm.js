@@ -1,3 +1,4 @@
+import { solutionSummary } from './solutionFields.js';
 import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
 
 import { invitation, settings } from './workspaceSettings.js';
@@ -233,6 +234,7 @@ function exportVersion(project, version) {
   const goals = version.context.goals.map(g => '### ' + (g.primary ? '主目标' : '关联目标') + ' · ' + g.title +
     '\n\n' + g.standards.map(s => '- ' + describe(s)).join('\n')).join('\n\n');
   const url = URL.createObjectURL(new Blob([markdown, '\n\n## 投入理由与目标\n\n', version.rationale, '\n\n', goals,
+    '\n\n', version.context.opportunities?.map(o => solutionSummary(o.decision.solutions)).join('\n'),
     '\n\n## 需求与依据\n\n', evidence, '\n'], { type: 'text/markdown;charset=utf-8' }));
   const download = el('a', { href: url, download: 'roleunion-prd-' + version.id.slice(0, 8) + '.md' });
   download.click();
@@ -247,13 +249,11 @@ async function openProject(path, installUrl) {
     focusId = id;
     if (next === 'drafts') { activeDraft = id; versionId = null; }
     tab = next;
-    selection.clear();
     view();
   }
   let activeDraft;
   let versionId;
   let needFilter = 'active';
-  const selection = new Set();
 
   async function update(nextTab = tab) {
     project = await api(path);
@@ -264,7 +264,6 @@ async function openProject(path, installUrl) {
   async function action(command, body, nextTab = tab) {
     const result = await api(path + '/' + command, body);
     if (command === 'draft') {
-      selection.clear();
       activeDraft = result.id;
       if (result.shared) show('这些改动已有 PRD，已打开同一份记录。');
       versionId = null;
@@ -355,7 +354,20 @@ async function openProject(path, installUrl) {
           codeEvidence(project, analysis.sha, part.references)))));
   }
 
-  function candidateCard(candidate) {
+  function implementation(o) {
+    const groups = project.candidates.filter(c => c.parts.some(p => p.need.opportunityId === o.id));
+    if (!groups.length) return null;
+    const selected = new Set();
+    return details('代码改动与拆并 · ' + groups.length,
+      ...groups.map(c => candidateCard(c, selected)),
+      o.stage === '投入' && submit('按所选代码改动起草 PRD', data => {
+        if (!selected.size) throw new Error('请至少选择一项改动。');
+        return action('draft', { candidates: [...selected], revision: project.revision,
+          primary: o.primary, rationale: data.get('rationale') }, 'drafts');
+      }, field('改动范围及取舍理由', textarea('rationale','',{rows:2}))));
+  }
+
+  function candidateCard(candidate, selection) {
     const checkbox = el('input', { type: 'checkbox', checked: selection.has(candidate.id),
       'aria-label': '选入 PRD · ' + candidate.title, onchange: event => {
         if (event.target.checked) selection.add(candidate.id);
@@ -385,7 +397,7 @@ async function openProject(path, installUrl) {
   }
 
   function drafts() {
-    if (!project.drafts.length) return block(el('h2', {}, '还没有 PRD'), muted('在候选改动中勾选同一产品目标下的改动，生成第一份草案。'));
+    if (!project.drafts.length) return block(el('h2', {}, '还没有 PRD'), muted('在产品规划中选择机会和解决方案，确认投入后即可起草。'));
     const draft = project.drafts.find(item => item.id === activeDraft) || project.drafts.at(-1);
     const latest = draft.versions.at(-1);
     const version = draft.versions.find(item => item.id === versionId) || latest;
@@ -406,7 +418,7 @@ async function openProject(path, installUrl) {
     const body = Object.entries(sections).filter(([key]) => key !== 'title').map(([key, label]) =>
       identity(label, version.sections[key] || '无'));
     const delivery = project.changes?.find(change => change.versionId === version.id)?.pull;
-    const provenance = details('规划与代码证据 · ' + version.context.sha.slice(0, 8), version.context.parts.map(item =>
+    const provenance = details('规划与代码证据 · ' + (version.context.sha?.slice(0, 8) || '未关联仓库'), version.context.parts.map(item =>
       el('div', { className: 'evidence' }, el('strong', {}, item.part.title), identity('规划判断', item.planning.reason),
         identity('影响范围与发生频率', (item.assessment?.impact.description || '待补充') + ' · ' + (item.assessment?.frequency.description || '待补充')),
         muted('优先级：' + (item.priorityScore == null ? '待补充' : item.priorityScore + '/100')),
@@ -419,6 +431,7 @@ async function openProject(path, installUrl) {
       block(el('div', { className: 'card-heading' }, el('h2', {}, version.sections.title),
         badge(decision ? prdStatus[decision.verdict] : '待评审', decision?.verdict || 'review')),
         identity('投入理由', version.rationale),
+        version.context.opportunities?.map(o => identity(o.title, solutionSummary(o.decision.solutions))),
         version.context.goals.map(g => identity(g.primary ? '主目标' : '关联目标', g.title + ' · ' + g.standards.map(describe).join(' / '))),
         decision && identity('评审意见', decision.reason), body, provenance,
         delivery && el('a', { href: delivery.url, target: '_blank', rel: 'noreferrer' }, '工程变更 PR #' + delivery.number),
@@ -442,26 +455,24 @@ async function openProject(path, installUrl) {
         field('评审意见', textarea('reason', '', { rows: 2 })))),
       version.id === latest.id && draft.decisions.at(-1)?.verdict !== 'accepted' && row(button(iconLabel('refresh-cw', '按当前改动重新生成'), () => {
         const available = new Set(project.candidates.map(item => item.id));
-        const ids = [...selection].filter(id => available.has(id));
-        const candidates = ids.length ? ids : version.context.candidateIds.filter(id => available.has(id));
-        if (!candidates.length) throw new Error('请在候选改动中选取新的改动。');
-        if (!ids.length && candidates.length !== version.context.candidateIds.length) throw new Error('来源已变化，请重新选择完整范围。');
-        return action('draft', { draftId: draft.id, candidates, revision: project.revision,
+        const candidates = version.context.candidateIds;
+        if (candidates.some(id => !available.has(id))) throw new Error('来源已变化，请回到产品规划核对方案。');
+        return action('draft', { draftId: draft.id, candidates, opportunityIds: version.context.opportunityIds, revision: project.revision,
           primary: version.context.goals[0].goalId, rationale: version.rationale });
       })),
     ];
   }
 
   function traceability() {
-    return [heading('需求追踪', '从用户需求查看候选改动与各版 PRD。合并或拆分后，受影响的未评审草案自动删除，评审记录保留。'),
+    return [heading('需求追踪', '从用户需求查看产品机会、解决方案与各版 PRD。合并或拆分后，受影响的未评审草案自动删除，评审记录保留。'),
       ...project.needs.map(need => block(row(el('h2', {}, need.problem), badge(need.implementationStatus),
         badge(need.priorityScore === null ? '待评分' : need.priorityScore + '/100')),
       el('div', { className: 'trace-grid' },
         el('section', {}, el('h3', {}, '用户需求'), muted(need.id), identity('场景', need.context)),
-        el('section', {}, el('h3', {}, '候选改动'),
-          project.candidates.filter(c => c.parts.some(p => p.need.id === need.id)).map(c =>
-            button(c.title, () => { tab = 'candidates'; view(); })),
-          !project.candidates.some(c => c.parts.some(p => p.need.id === need.id)) && muted('暂无当前候选改动')),
+        el('section', {}, el('h3', {}, '机会与方案'),
+          project.opportunities.filter(o => o.id === need.opportunityId).map(o => [
+            button(o.title, () => navigate('planning', o.id)), muted(solutionSummary(o.solutions))]),
+          !need.opportunityId && muted('待归集')),
         el('section', {}, el('h3', {}, 'PRD 草案'),
           project.drafts.flatMap(draft => draft.versions.filter(v => v.context.parts.some(p => p.needId === need.id)).map(v =>
             el('div', {}, muted('关联改动：' + v.context.parts.filter(p => p.needId === need.id).map(p => p.part.title).join('、')),
@@ -505,7 +516,6 @@ async function openProject(path, installUrl) {
       ['planning', 'target', '产品规划', project.goals.filter(g => g.status === 'active').length],
       ['needs', 'messages-square', '反馈收件箱', project.needs.filter(n => (!project.opportunities.some(o => o.id === n.opportunityId) || n.work?.status === 'failed') && !['已上线','已拒绝'].includes(n.implementationStatus)).length],
       ['bugs', 'bug', '缺陷', project.bugs?.length || 0],
-      ['candidates', 'layers', '候选改动', project.candidates.length],
       ['drafts', 'file-text', 'PRD 草案', project.drafts.length],
       ['traceability', 'workflow', '需求追踪'],
       ['settings', 'settings-2', '项目设置'],
@@ -513,13 +523,16 @@ async function openProject(path, installUrl) {
     let content;
     if (tab === 'planning') {
       const plans = sourceEditor(project.sources, Boolean(project.repo));
-      content = [...goalBoard(project, action, navigate), block(details('产品战略 · 长期方向与边界',
+      const board = opportunityBoard(project, action, navigate, needCard, implementation, focusId);
+      content = focusId ? [button('返回产品规划', () => navigate('planning')), ...board] :
+        [...goalBoard(project, action, navigate), block(details('产品战略 · 长期方向与边界',
         identity('生效规划版本', currentPlan.id.slice(0, 8) + ' · ' + date(currentPlan.createdAt)),
         details('查看生效的规划正文', ...currentPlan.sources.map(source =>
           identity(source.path || source.title, source.text))),
         project.permissions.includes('project.write') && submit(iconLabel('save', '保存规划'), () => action('refresh', { sources: plans.read() }), plans.controls),
         project.repo && project.permissions.includes('project.write') && button(iconLabel('refresh-cw', '刷新当前仓库与规划'), () => action('refresh', {})))),
-        ...opportunityBoard(project, action, navigate, needCard)];
+        ...board];
+      if (project.canUndoGroup) content.unshift(button('撤销最近一次改动拆并', () => action('undo-group', {})));
     } else if (tab === 'needs' && focusId) {
       content = [button('返回全部需求', () => navigate('needs')), ...project.needs.filter(n => n.id === focusId).map(n => needCard(n))];
     } else if (tab === 'needs') {
@@ -535,23 +548,6 @@ async function openProject(path, installUrl) {
       content = project.bugs?.length ? project.bugs.slice().reverse().map(bug => block(
         el('h2', {}, bug.problem), identity('复现场景', bug.context), identity('预期行为', bug.outcome),
         feedbackEvidence(bug))) : block(el('h2', {}, '暂无缺陷反馈'));
-    } else if (tab === 'candidates') {
-      const visible = project.candidates.filter(c => !focusId || c.parts.some(p => {
-        const link = p.need.links.at(-1);
-        return link.primary === focusId || link.related.includes(focusId);
-      }));
-      content = [focusId ? row(button('查看全部改动', () => navigate('candidates'))) : null,
-        ...visible.map(candidateCard),
-        visible.length ? block(el('h2', {}, '方案取舍'), submit('生成所选改动的 PRD', data => {
-          const candidates = visible.filter(c => selection.has(c.id)).map(c => c.id);
-          if (!candidates.length) throw new Error('请至少选择一项改动。');
-          return action('draft', { candidates, revision: project.revision, primary: data.get('primary') || undefined,
-            rationale: data.get('rationale') }, 'drafts');
-        }, field('统一主目标', el('select', { name: 'primary' }, el('option', { value: '' }, '沿用来源主目标（跨目标时请选择）'),
-          project.goals.filter(g => g.status === 'active').map(g => el('option', { value: g.id }, g.review.version.title)))),
-        field('为什么选择这些改动', textarea('rationale', '', { rows: 2, placeholder: '对比替代方案、预期收益和仍需核实的问题' }))),
-        project.canUndoGroup && button(iconLabel('undo-2', '撤销最近一次拆并'), () => action('undo-group', {})))
-          : block(el('h2', {}, '等待候选改动'), muted('需求关联主目标或经负责人提取后会分析代码。生成 PRD 前请确定主目标。'))];
     } else if (tab === 'drafts') {
       content = drafts();
     } else if (tab === 'traceability') {
@@ -576,7 +572,7 @@ async function openProject(path, installUrl) {
           show('已复制需求链接。');
         }, 'primary'), el('a', { href: invite, target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '打开用户入口')))),
       el('div', { className: 'workspace-summary' }, identity('待复盘目标', project.goals.filter(g => g.review.events.length).length),
-        identity('观察中的机会', pool.length), identity('候选改动', project.candidates.length),
+        identity('观察中的机会', pool.length), identity('已投入机会', project.opportunities.filter(o => o.stage === '投入').length),
         identity('已采纳 PRD', project.drafts.filter(d => d.decisions.at(-1)?.verdict === 'accepted').length)),
       blocked > 0 && el('div', { className: 'blocking-banner' }, iconLabel('circle-alert', blocked + ' 条需求缺少使用信息，已暂停后续处理。'), button('查看待补齐需求', () => { needFilter = 'blocked'; tab = 'needs'; view(); })),
       !project.repo && el('div', { className: 'connection-banner' }, '仓库未关联，代码分析与治理同步已停止。历史记录仍可查看。'),
