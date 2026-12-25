@@ -49,20 +49,23 @@ export async function handleMcp(request, response, { user, origin, workspacePath
       const existingProjects = projects.list(user).filter(project => project.repo?.toLowerCase() === repo.name.toLowerCase())
         .map(({ id, name, role }) => ({ projectId: id, name, role, projectUrl: url + '/projects/' + id }));
       return { repository: repo.name, branch: snapshot.defaultBranch, sha: snapshot.sha, paths: relevant, truncated, files,
-        existingProjects, legacyProjectCount: legacyProjectIds.length };
+        existingProjects, legacyProjectCount: legacyProjectIds.length,
+        workspaces: projects.workspaces.list(user).filter(w => w.permissions?.includes('project.create'))
+          .map(({ id, name }) => ({ workspaceId: id, name })) };
     });
-  tool('connect_repository', '用户确认接入后创建需求治理项目或重新关联已有项目。完整治理还需提交接管 PR。',
-    { repository, baseSha: sha, requestId, projectId: projectId.optional(), name: z.string().optional(),
+  tool('connect_repository', '新建项目需指定勘察结果中的 workspaceId，重新关联需指定 projectId。完整治理还需提交接管 PR。',
+    { repository, baseSha: sha, requestId, projectId: projectId.optional(), workspaceId: z.string().min(1).optional(), name: z.string().optional(),
       sources: z.array(z.union([z.object({ type: z.literal('repository'), path: z.string() }),
         z.object({ type: z.literal('inline'), title: z.string(), text: z.string() })])).optional(),
       mode: z.enum(['requirements', 'full']), confirmed: z.literal(true) }, false, async input => {
+      requireThat(Boolean(input.workspaceId) !== Boolean(input.projectId), 422, '请选择一个工作区新建项目，或指定已有项目。');
       const repo = await authorizedRepo(input.repository);
       const snapshot = await github.open(repo, repo.branch);
       requireThat(snapshot.sha === input.baseSha, 409, '默认分支已更新，请重新勘察。');
       const repository = { repoId: repo.id, installation: repo.installation, branch: repo.branch, baseSha: input.baseSha };
       const result = input.projectId
         ? await projects.action(user, input.projectId, 'connect-repository', repository, input.requestId)
-        : await projects.create(user, { name: input.name, sources: input.sources, repository }, input.requestId);
+        : await projects.create(user, { workspaceId: input.workspaceId, name: input.name, sources: input.sources, repository }, input.requestId);
       const project = projects.get(user, input.projectId ?? result.id);
       const url = origin + workspacePath;
       return { projectId: project.id, mode: 'requirements', pendingTakeover: input.mode === 'full',

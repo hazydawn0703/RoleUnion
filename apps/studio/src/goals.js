@@ -102,7 +102,7 @@ function goalCard(project, goal, action, navigate) {
     project.followups.filter(f => f.versions.includes(version.id)).map(f => identity(f.problem,
       f.answer ? f.answer.result + ' · ' + f.answer.note : '未回复'))),
   running && details('目标复盘', button('生成 AI 复盘建议', () => run('assess-goal')),
-    project.role === 'owner' && submit('确认复盘决定', data => run('review-goal', Object.fromEntries(data)),
+    project.permissions.includes('member.manage') && submit('确认复盘决定', data => run('review-goal', Object.fromEntries(data)),
       field('负责人决定', choice('decision', ['继续投入', '调整方向', '确认完成', '终止目标'].map(v => [v, v]))),
       field('判断依据', textarea('reason', '', { rows: 2 })), field('下一步', input('next')))),
   goal.analysis && identity(goal.analysis.revision === project.revision ? 'AI 复盘建议' : '上次建议 · 项目已有更新', goal.analysis.text),
@@ -119,19 +119,19 @@ function goalCard(project, goal, action, navigate) {
   history.length > 0 && details('目标历史版本', history.map(v => details(v.title + ' · ' + date(v.at),
     v.standards.map(s => standardRow(s, goal.evidence.filter(e => e.versionId === v.id))),
     project.followups.filter(f => f.versions.includes(v.id)).map(f => identity(f.problem, f.answer?.result || '未回复'))))),
-  running && project.role === 'owner' && details('调整目标和成功标准', goalForm(project, action, goal)));
+  running && project.permissions.includes('member.manage') && details('调整目标和成功标准', goalForm(project, action, goal)));
 }
 
 export function goalBoard(project, action, navigate) {
   const goals = project.goals.slice().sort((a, b) => Number(Boolean(b.review.events.length)) - Number(Boolean(a.review.events.length)));
   return [block(el('h2', {}, '产品目标'), muted('先定义希望改善的结果和成功标准，再对照用户反馈决定投入。'),
-    project.role === 'owner' ? (goals.length ? details('新建目标', goalForm(project, action)) : goalForm(project, action))
-      : !goals.length && muted('等待项目负责人启用目标。')),
+    project.permissions.includes('member.manage') ? (goals.length ? details('新建目标', goalForm(project, action)) : goalForm(project, action))
+      : !goals.length && muted('等待工作区所有者或管理员启用目标。')),
   ...goals.map(g => goalCard(project, g, action, navigate))];
 }
 
 export function opportunityBoard(project, action, navigate, needCard) {
-  const owner = project.role === 'owner';
+  const canManage = project.permissions.includes('member.manage');
   const opportunities = project.opportunities;
   const card = o => {
     const run = (operation, payload = {}) => action('opportunity', { operation, id:o.id, revision:o.revision, ...payload });
@@ -146,15 +146,15 @@ export function opportunityBoard(project, action, navigate, needCard) {
       linkControls(project,members[0],action),
       details('原始证据与归集纠正', members.map(n => el('div', {className:'evidence'},
         button(n.problem, () => navigate('needs',n.id)), muted(n.quotes.join(' / ')), badge(n.implementationStatus),
-        owner && (targets.length || members.length > 1) && submit('调整归属', data => run('move',{
+        canManage && (targets.length || members.length > 1) && submit('调整归属', data => run('move',{
           source:n.id,destination:data.get('destination') || null,reason:data.get('reason') }),
           field('归入机会',el('select',{name:'destination'},
             members.length > 1 && el('option',{value:''},'拆为新机会'),
             targets.map(t => el('option',{value:t.id},t.title)))),
           field('原因',input('reason')))))),
       advice && identity('AI 建议 · ' + advice.priority, [advice.recommendation,advice.counterEvidence,advice.options,advice.costRisk,advice.next].join('\n')),
-      owner && row(button('评估价值与方案', () => run('advice'))),
-      owner && details('投入决策与复评',submit('记录决策', data => run('decide', Object.fromEntries(data)),
+      canManage && row(button('评估价值与方案', () => run('advice'))),
+      canManage && details('投入决策与复评',submit('记录决策', data => run('decide', Object.fromEntries(data)),
         field('机会名称',input('title',o.title,{maxLength:500})),
         field('决策',choice('stage',['评估','观察','暂缓','投入','归档','已解决'].map(s=>[s,s]),o.stage)),
         field('决策依据',textarea('reason','',{rows:2})),field('下一步或复评条件',input('revisit')))),
@@ -190,7 +190,7 @@ export function linkControls(project, need, action) {
       const standard = version.standards.find(s => s.id === m.standardId);
       return el('blockquote', {}, m.quote, identity(version.title, describe(standard)), muted(m.reason));
     }))),
-    project.role === 'owner' && submit('保存目标决定', data => {
+    project.permissions.includes('member.manage') && submit('保存目标决定', data => {
       const mode = data.get('mode');
       const primary = data.get('primary');
       if (mode === 'assign' && primary === 'none') throw new Error('请指定主目标。');
@@ -198,7 +198,7 @@ export function linkControls(project, need, action) {
         primary, related: data.getAll('related').filter(key => key !== primary),
       }) });
     }, field('操作', choice('mode', [['assign', '指定目标'], ['pool', '移入机会池并暂停自动关联'],
-      ...(project.role === 'owner' ? [['extract', '提取评估，暂不生成 PRD']] : []), ['auto', '恢复自动匹配']])),
+      ...(project.permissions.includes('member.manage') ? [['extract', '提取评估，暂不生成 PRD']] : []), ['auto', '恢复自动匹配']])),
     field('主目标', choice('primary', [['none', '未指定'], ...options], link?.primary)),
     options.length > 0 && row(options.map(([key, label]) => el('label', { className: 'goal-check' },
       el('input', { type: 'checkbox', name: 'related', value: key, checked: link?.related.includes(key) }), '关联 · ' + label))),

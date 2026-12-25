@@ -7,7 +7,7 @@ import { loadEnvFile } from 'node:process';
 import { z } from 'zod';
 import { FileStorage } from '../../../packages/storage/src/fileStorage.js';
 import { createAnalysis } from './analysis.js';
-import { createAuth } from './auth.js';
+import { createGithubAuth } from './githubAuth.js';
 import { createFeedbackAuth } from './feedbackAuth.js';
 import { createLoginProviders } from './loginProviders.js';
 import { createEmailAuth } from './emailAuth.js';
@@ -40,6 +40,7 @@ const assets = {
   '/login.js': ['text/javascript', new URL('src/login.js', studio)],
   '/app.js': ['text/javascript', new URL('src/app.js', studio)],
   '/pm.js': ['text/javascript', new URL('src/pm.js', studio)],
+  '/workspaceSettings.js': ['text/javascript', new URL('src/workspaceSettings.js', studio)],
   '/goals.js': ['text/javascript', new URL('src/goals.js', studio)],
   '/ui.js': ['text/javascript', new URL('src/ui.js', studio)],
   '/styles.css': ['text/css', new URL('styles.css', studio)],
@@ -48,7 +49,7 @@ const assets = {
 export function createRoleUnionServer({ origin, github, gitlab, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
   const feedbackAuth = createFeedbackAuth({ origin, studioPath, providers });
   const emailAuth = createEmailAuth({ dataDir: storage.baseDir, secret: sessionSecret, sendResetCode });
-  const auth = createAuth({ secret: sessionSecret, origin, workspacePath, github });
+  const auth = createGithubAuth({ secret: sessionSecret, origin, workspacePath, github });
   const projects = createProjects({ github, gitlab, deployKeys, analysis: createAnalysis(model), storage });
   projects.resume();
   const publicPosts = new Map();
@@ -214,6 +215,11 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
       }
       if (method === 'GET' && path === '/api/session') return json(response, 200, { login: user.login, installUrl: github.installUrl });
       if (method === 'GET' && path === '/api/projects') return json(response, 200, projects.list(user));
+      if (method === 'GET' && path === '/api/workspaces') return json(response, 200, projects.workspaces.list(user));
+      if (method === 'POST' && path.startsWith('/api/workspace/')) {
+        const command = path.slice('/api/workspace/'.length);
+        return json(response, 200, await projects.workspaces.action(user, command, await readJson(request)));
+      }
       const match = path.match(projectAction);
       if (method === 'GET' && match && !match[2]) return json(response, 200, projects.get(user, match[1]));
       if (method === 'POST' && match?.[2] && !['connect-repository', 'takeover', 'start-change'].includes(match[2])) {
