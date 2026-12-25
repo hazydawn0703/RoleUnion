@@ -445,7 +445,30 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await memberAction(other, 'accept-invite', {}, 404);
     await memberAction(tech, 'accept-invite', {});
     await memberAction(editor, 'accept-invite', {});
-    assert.deepEqual(Object.keys(await api(path, { cookie: tech })).sort(), ['id','name','repo','branch','sha','role','revision'].sort());
+    assert.deepEqual(Object.keys(await api(path, { cookie: tech })).sort(), ['id','name','repo','branch','sha','role','revision','permissions'].sort());
+    const viewer = await login('reader');
+    await act('invite-member', { login: 'reader', role: 'viewer' });
+    assert.deepEqual((await api(path, { cookie: viewer })).permissions, []);
+    await memberAction(viewer, 'accept-invite', {});
+    const readOnly = await api(path, { cookie: viewer });
+    assert.deepEqual(Object.keys(readOnly).sort(), ['approved', 'id', 'name', 'needs', 'permissions', 'role']);
+    assert.equal(readOnly.role, 'viewer');
+    for (const command of ['edit-project', 'refresh', 'decide-draft', 'invite-member', 'delete-project', 'set-role-permissions']) {
+      await memberAction(viewer, command, {}, 403);
+    }
+    const defaults = (await get()).rolePermissions;
+    const reduced = { revision: (await get()).revision, editor: [], connector: [] };
+    await memberAction(editor, 'set-role-permissions', reduced, 403);
+    await act('set-role-permissions', { ...reduced, viewer: ['review'] }, 422);
+    await act('set-role-permissions', { ...reduced, editor: ['repository'] }, 422);
+    await act('set-role-permissions', reduced);
+    await act('set-role-permissions', reduced, 409);
+    await memberAction(editor, 'refresh', {}, 403);
+    await memberAction(editor, 'decide-draft', {}, 403);
+    await memberAction(tech, 'disconnect-repository', {}, 403);
+    await attach(tech, { projectId: id }, 403);
+    await act('set-role-permissions', { revision: (await get()).revision, ...defaults });
+    assert.deepEqual((await api(path, { cookie: viewer })).permissions, []);
     await memberAction(tech, 'refresh', {}, 403);
     const secondary = { title: 'Less rework', deadline: '2025-12-01', revision: (await get()).revision,
       standards: [{ type: 'observation', name: 'CSV', expected: 'No manual corrections' }] };

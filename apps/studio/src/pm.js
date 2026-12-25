@@ -10,7 +10,24 @@ const sections = {
   desiredBehavior: '目标行为', scope: '改动范围', acceptance: '验收条件', openQuestions: '待核实与取舍',
 };
 
-const roles = { owner: '项目负责人', editor: '产品协作者', connector: '仓库管理员', invited: '待接受邀请' };
+const roles = { owner: '项目负责人', editor: '产品协作者', connector: '仓库管理员', viewer: '只读成员', invited: '待接受邀请' };
+const roleBasics = {
+  viewer: '仅查看需求摘要、实现状态和已采纳的 PRD，始终不可写。',
+  editor: '查看代码证据，整理需求，编写草案并登记进展。',
+  connector: '查看仓库关联和治理进度。',
+};
+const permissionLabels = {
+  planning: '修改项目资料和刷新规划', review: '评审 PRD', delivery: '刷新交付进度',
+  repository: '关联和解除仓库', takeover: '发起规格接管',
+};
+
+function permissionLabel(role, key) {
+  return role === 'editor' && key === 'delivery' ? '发起工程变更和刷新交付进度' : permissionLabels[key];
+}
+
+function roleDescription(role, permissions) {
+  return roleBasics[role] + (permissions.length ? '还可' + permissions.map(key => permissionLabel(role, key)).join('、') + '。' : '');
+}
 
 function sourceEditor(sources, connected) {
   const list = el('div', { className: 'source-list' });
@@ -73,7 +90,7 @@ function mcpConnection(installUrl, project) {
 
 function disconnectControl(project, perform) {
   if (!project.repo) return muted('未关联仓库');
-  if (!['owner', 'connector'].includes(project.role)) return muted('请联系项目负责人或仓库管理员解除关联。');
+  if (!project.permissions.includes('repository')) return muted('请联系项目负责人解除关联。');
   const name = typeof project.repo === 'string' ? project.repo : project.repo.name;
   return details('解除仓库关联', muted('解除后停止代码分析，保留需求、PRD、评审和仓库历史。GitHub 上已提交的文档保留。'),
     submit('确认解除关联', async data => {
@@ -84,12 +101,12 @@ function disconnectControl(project, perform) {
 
 function deleteControl(project, onDeleted) {
   if (project.role !== 'owner') return null;
-  return details('删除项目', muted('永久删除本项目的规划、访谈、需求、PRD、评审和成员记录，用户提交链接立即失效。仓库和已提交的治理文档保留。此操作不可撤销。'),
+  return details('删除项目', muted('仅项目负责人可永久删除本项目的规划、访谈、需求、PRD、评审和成员记录。用户提交链接立即失效，仓库和已提交的治理文档保留。此操作不可撤销。'),
     submit('永久删除项目', async data => {
-      if (data.get('name') !== project.name) throw new Error('输入的项目名称不匹配。');
-      await api('/projects/' + project.id + '/delete-project', { name: data.get('name'), revision: project.revision });
+      if (data.get('name') !== project.name.replace(/\r\n?/g, '\n')) throw new Error('输入的项目名称不匹配。');
+      await api('/projects/' + project.id + '/delete-project', { name: project.name, revision: project.revision });
       await onDeleted();
-    }, field('输入 ' + project.name + ' 以确认', input('name', '', { autocomplete: 'off' }))));
+    }, field('输入 ' + project.name + ' 以确认', textarea('name', '', { rows: 1, autocomplete: 'off' }))));
 }
 
 async function home(installUrl, selectedId) {
@@ -116,12 +133,12 @@ async function home(installUrl, selectedId) {
       const visible = projects.filter(p => (p.name + ' ' + (p.repo || '')).toLowerCase().includes(query.toLowerCase()));
       list.replaceChildren(...(visible.length ? visible.map(project => block(
         el('div', { className: 'project-row' }, el('div', { className: 'project-title' }, icon('folder'), el('div', {},
-          el('a', { className: 'project-name', href: workspacePath + '/projects/' + project.id }, project.name), muted(project.repo || '尚未关联代码仓库'))),
-        row(badge(roles[project.role]), badge(project.takeover?.pull.state === 'merged' ? '完整治理' : project.repo ? '需求治理' : '未关联', project.takeover?.pull.state === 'merged' ? 'accepted' : 'review'))),
+          el('a', { className: 'project-name', href: workspacePath + '/projects/' + project.id }, project.name), project.revision != null && muted(project.repo || '尚未关联代码仓库'))),
+        row(badge(roles[project.role]), project.revision != null && badge(project.takeover?.pull.state === 'merged' ? '完整治理' : project.repo ? '需求治理' : '未关联', project.takeover?.pull.state === 'merged' ? 'accepted' : 'review'))),
         row(muted((project.needCount ?? 0) + ' 条需求'), project.blockedCount > 0 && badge(project.blockedCount + ' 条待补齐', 'rejected'),
           el('a', { className: 'button', href: workspacePath + '/projects/' + project.id }, '进入工作区'),
           project.sources && button('编辑资料', () => view(project, 'edit'))),
-        project.role !== 'invited' && disconnectControl(project, async body => {
+        project.permissions.includes('repository') && disconnectControl(project, async body => {
           await api('/projects/' + project.id + '/disconnect-repository', body); await home(installUrl);
         }), deleteControl(project, () => home(installUrl)))) : [block(el('h2', {}, projects.length ? '未找到匹配项目' : '创建你的第一个项目'), muted('通过 Codex 或 WorkBuddy 接入 GitHub 仓库。'))]));
     }
@@ -135,7 +152,7 @@ async function home(installUrl, selectedId) {
 function repositoryPanel(project, action, installUrl) {
   if (project.repo) return block(el('h2', {}, '代码仓库'), identity(project.repo.name, project.branch + ' · ' + project.sha),
     governancePanel(project, action, installUrl), disconnectControl(project, body => action('disconnect-repository', body)));
-  return mcpConnection(installUrl, project);
+  return project.permissions.includes('repository') ? mcpConnection(installUrl, project) : muted('未关联仓库，请联系项目负责人。');
 }
 
 function governancePanel(project, action, installUrl) {
@@ -147,16 +164,33 @@ function governancePanel(project, action, installUrl) {
     takeover && row(muted('接管 · ' + states[takeover.state]), pullLink(takeover)),
     takeover?.state === 'merged' && el('a', { href: 'https://github.com/' + project.repo.name + '/tree/' + encodeURIComponent(takeover.base) + '/RoleUnion/specs', target: '_blank', rel: 'noreferrer' }, '查看现行规格'),
     ...(project.changes ?? []).map(change => row(muted('工程变更 · ' + states[change.pull.state]), pullLink(change.pull))),
-    takeover && button('刷新交付进度', () => action('refresh-delivery', {})),
-    ['owner', 'connector'].includes(project.role) && mcpConnection(installUrl));
+    takeover && project.permissions.includes('delivery') && button('刷新交付进度', () => action('refresh-delivery', {})),
+    project.permissions.includes('takeover') && mcpConnection(installUrl));
 }
 
-function teamPanel(project, action) {
+function rolePanel(project, action, navigate) {
+  return block(el('h2', {}, '角色权限'), muted('保存后立即应用于本项目的现有成员和待接受邀请。仅项目负责人可管理成员、配置权限和删除项目。'),
+    submit('保存角色权限', async data => {
+      await action('set-role-permissions', { revision: project.revision, editor: data.getAll('editor'), connector: data.getAll('connector') });
+      show('角色权限已保存。');
+    }, [['editor', ['planning', 'review', 'delivery']], ['connector', ['repository', 'takeover', 'delivery']]].map(([role, keys]) =>
+      el('fieldset', {}, el('legend', {}, roles[role]), muted(roleBasics[role]),
+        keys.map(key => el('label', { className: 'permission-option' },
+          el('input', { type: 'checkbox', name: role, value: key, checked: project.rolePermissions[role].includes(key) }),
+          permissionLabel(role, key))))),
+    el('fieldset', {}, el('legend', {}, '只读成员 · 固定'), muted(roleBasics.viewer))),
+    button('返回项目设置', () => navigate('settings')));
+}
+
+function teamPanel(project, action, navigate) {
+  const summary = el('p', { className: 'muted', 'aria-live': 'polite' }, roleBasics.viewer);
   return block(el('h2', {}, '项目成员'), muted('邀请绑定到指定的 GitHub 账号。对方登录后可在“我的项目”中接受邀请。'),
     submit(iconLabel('user-round-plus', '邀请成员'), data => action('invite-member', Object.fromEntries(data)),
-      field('GitHub 用户名', input('login')), field('角色', el('select', { name: 'role' },
-        el('option', { value: 'connector' }, '仓库管理员 · 仅连接仓库'),
-        el('option', { value: 'editor' }, '产品协作者 · 管理规划、查看代码证据与评审 PRD')))),
+      field('GitHub 用户名', input('login')), field('角色', el('select', { name: 'role', onchange: event => {
+        const role = event.target.value;
+        summary.textContent = roleDescription(role, project.rolePermissions[role] ?? []);
+      } }, Object.keys(roleBasics).map(role => el('option', { value: role }, roles[role])))),
+      summary, button('配置角色权限', () => navigate('roles'))),
     ...project.members.map(m => row(el('span', {}, m.login + ' · ' + roles[m.role] + (m.pending ? ' · 待接受' : '')),
       button(m.pending ? iconLabel('undo-2', '撤销邀请') : iconLabel('user-round-minus', '移除成员'), () => action('remove-member', { id: m.id })))),
     button(iconLabel('copy', '复制项目链接'), async () => { await navigator.clipboard.writeText(location.href); show('已复制项目链接。'); }));
@@ -421,7 +455,7 @@ async function openProject(path, installUrl) {
         version.context.goals.map(g => identity(g.primary ? '主目标' : '关联目标', g.title + ' · ' + g.standards.map(describe).join(' / '))),
         decision && identity('评审意见', decision.reason), body, provenance,
         delivery && el('a', { href: delivery.url, target: '_blank', rel: 'noreferrer' }, '工程变更 PR #' + delivery.number),
-        !delivery && decision?.verdict === 'accepted' && project.takeover?.pull.state === 'merged'
+        !delivery && project.permissions.includes('delivery') && decision?.verdict === 'accepted' && project.takeover?.pull.state === 'merged'
           && button('复制工程变更指令', () => navigator.clipboard.writeText(
             '通过 RoleUnion MCP 为项目 ' + project.id + ' 的 PRD ' + draft.id + ' 版本 ' + version.id + ' 起草工程变更。')),
         version.blocked && el('div', { className: 'blocking-banner' }, '此版本缺少完整的影响范围或发生频率，已拦截评审与导出。补齐需求后，请重新生成 PRD。'),
@@ -433,8 +467,8 @@ async function openProject(path, installUrl) {
           field(label, textarea(key, version.sections[key], {
             required: key !== 'openQuestions', maxLength: key === 'acceptance' ? undefined : key === 'title' ? 500 : 5000,
           }))))),
-        el('h2', {}, '评审决策'),
-        submit(iconLabel('save', '保存评审决策'), data => action('decide-draft', { draftId: draft.id, versionId: version.id,
+        project.permissions.includes('review') && el('h2', {}, '评审决策'),
+        project.permissions.includes('review') && submit(iconLabel('save', '保存评审决策'), data => action('decide-draft', { draftId: draft.id, versionId: version.id,
           verdict: data.get('verdict'), reason: data.get('reason') }),
         field('决定', el('select', { name: 'verdict' }, el('option', { value: 'accepted' }, '采纳'),
           el('option', { value: 'returned' }, '退回修改'), el('option', { value: 'rejected' }, '拒绝'))),
@@ -474,7 +508,16 @@ async function openProject(path, installUrl) {
     const back = el('a', { className: 'back', href: workspacePath + '/' }, iconLabel('arrow-left', '切换项目'));
     if (project.role === 'invited') {
       render(back, heading(project.name, '邀请你担任' + roles[project.offeredRole]),
+        muted(roleDescription(project.offeredRole, project.permissions)),
         button(iconLabel('check', '接受项目邀请'), () => action('accept-invite', {}), 'primary'));
+      return;
+    }
+    if (project.role === 'viewer') {
+      render(back, heading(project.name, roles.viewer + ' · ' + roleBasics.viewer),
+        block(el('h2', {}, '用户需求'), project.needs.length
+          ? project.needs.map(need => row(el('span', {}, need.problem), badge(need.status))) : muted('暂无需求')),
+        block(el('h2', {}, '已采纳的 PRD'), project.approved.length
+          ? project.approved.map(draft => el('p', {}, draft.title)) : muted('暂无已采纳的 PRD')));
       return;
     }
     if (project.role === 'connector') {
@@ -492,6 +535,7 @@ async function openProject(path, installUrl) {
       ['drafts', 'file-text', 'PRD 草案', project.drafts.length],
       ['traceability', 'workflow', '需求追踪'],
       ['settings', 'settings-2', '项目设置'],
+      ...(project.role === 'owner' ? [['roles', 'user-round-plus', '角色权限']] : []),
     ];
     let content;
     if (tab === 'planning') {
@@ -500,8 +544,8 @@ async function openProject(path, installUrl) {
         identity('生效规划版本', currentPlan.id.slice(0, 8) + ' · ' + date(currentPlan.createdAt)),
         details('查看生效的规划正文', ...currentPlan.sources.map(source =>
           identity(source.path || source.title, source.text))),
-        submit(iconLabel('save', '保存规划'), () => action('refresh', { sources: plans.read() }), plans.controls),
-        project.repo && button(iconLabel('refresh-cw', '刷新当前仓库与规划'), () => action('refresh', {})))),
+        project.permissions.includes('planning') && submit(iconLabel('save', '保存规划'), () => action('refresh', { sources: plans.read() }), plans.controls),
+        project.repo && project.permissions.includes('planning') && button(iconLabel('refresh-cw', '刷新当前仓库与规划'), () => action('refresh', {})))),
         ...opportunityBoard(project, pool, needCard)];
     } else if (tab === 'needs' && focusId) {
       content = [button('返回全部需求', () => navigate('needs')), ...project.needs.filter(n => n.id === focusId).map(needCard)];
@@ -539,9 +583,11 @@ async function openProject(path, installUrl) {
       content = drafts();
     } else if (tab === 'traceability') {
       content = traceability();
+    } else if (tab === 'roles' && project.role === 'owner') {
+      content = [rolePanel(project, action, navigate)];
     } else {
       content = [
-        project.role === 'owner' && teamPanel(project, action),
+        project.role === 'owner' && teamPanel(project, action, navigate),
         project.role === 'owner' && repositoryPanel(project, action, installUrl),
         deleteControl(project, () => location.assign(workspacePath + '/'))];
       if (project.role === 'editor' && project.repo) content.push(governancePanel(project, action, installUrl));
