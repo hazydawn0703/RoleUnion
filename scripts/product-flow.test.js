@@ -184,6 +184,8 @@ function fakeModel(state) {
       })), reason: 'Reconciliation', suggestGoal: null };
     } else if (task === 'assess-goal') {
       output = { text: 'Review the refund workflow.' };
+    } else if (task === 'feedback-triage') {
+      output = {kind:'bug',severity:'严重',reason:'Previously worked',next:'Reproduce',similar:[],route:'修复'};
     } else if (task === 'trace-reminders') {
       assert(data.alerts.every(a=>Object.keys(a).sort().join(',')==='evidence,index,title'));
       output={suggestions:data.alerts.map(({index})=>({index,priority:'高',next:'Review follow-up'}))};
@@ -838,9 +840,37 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.deepEqual(mixed.proposed.map(item => item.kind), ['bug', 'request']);
     await api(thread + '/confirm', { cookie: author, body: { proposalId: mixed.proposalId } });
     const saved = await when(p => p.needs.some(n => n.problem === 'I need refund lines' && n.work.status === 'done'));
-    assert.equal(saved.bugs[0].problem, 'Export crashes');
-    assert(!saved.needs.some(n => n.kind === 'bug'));
+    const bug=saved.needs.find(n=>n.kind==='bug');
+    assert.equal(bug.problem,'Export crashes');
+    assert.equal(bug.flow.stage,'待确认');
+    assert(!bug.opportunityId && !saved.bugs);
     assert.equal((await api(thread, { cookie: author })).outcomes[0].status, 'reported');
+    const reader=await login('reader');
+    const repairInput={feedback_ids:[bug.id],scope:'Restore export',basis:'Reproduced on export',restore:true,acceptance:'CSV downloads'};
+    await memberAction(reader,'repair',repairInput,403);
+    await act('repair',{...repairInput,restore:false},422);
+    await act('repair',{...repairInput,feedback_ids:[bug.id,saved.needs.find(n=>n.kind==='request').id]},409);
+    await act('feedback-assess',{item:bug.id});
+    await act('feedback-classify',{item:bug.id,kind:'bug',severity:'严重',reason:'Production broken'});
+    assert((await get()).trace.alerts.some(a=>a.key==='need:'+bug.id && a.title.includes('紧急')));
+    const repair = await act('repair',repairInput);
+    const refRepair = {draftId:repair.id,versionId:repair.versionId};
+    await act('repair',repairInput,409);
+    await act('record-release',{...refRepair,url:'https://example.org/fix'},409);
+    await act('decide-draft',{...refRepair,verdict:'accepted',reason:'Reproduced'});
+    const readyRepair = await get();
+    assert.equal(readyRepair.needs.find(n=>n.id===bug.id).flow.stage,'修复中');
+    assert(readyRepair.trace.items.some(i=>i.type==='修复单'&&i.links.includes('need:'+bug.id)));
+    await act('record-release',{...refRepair,url:'https://example.org/fix'});
+    await act('record-release',{...refRepair,url:'https://example.org/fix'},409);
+    const survey=(await api(invite,{cookie:author})).followups.find(f=>f.release==='https://example.org/fix');
+    assert.equal((await api(thread,{cookie:author})).outcomes[0].status,'待验证');
+    await api(thread+'/respond',{cookie:author,body:{followupId:survey.id,result:'部分解决',note:'still slow'}});
+    assert.equal((await api(thread,{cookie:author})).outcomes[0].status,'需重修');
+    await act('record-release',{...refRepair,url:'https://example.org/fix2'});
+    const retry=(await api(invite,{cookie:author})).followups.find(f=>f.release==='https://example.org/fix2');
+    await api(thread+'/respond',{cookie:author,body:{followupId:retry.id,result:'已解决',note:'OK'}});
+    assert.equal((await api(thread,{cookie:author})).outcomes[0].status,'已解决');
     await t.test('Studio reads Markdown and HTML alongside screenshots and persists only attachment observations and counts', async () => {
       const created = await api(conversations, { cookie: author, body: { userId: 'password:participant@example.org' }, expected: 201 });
       const chat = conversations + '/' + created.id;

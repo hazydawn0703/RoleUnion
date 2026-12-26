@@ -1,3 +1,6 @@
+import { feedbackItems } from './requirements.js';
+import { flowFor } from './repairs.js';
+import { flowEvents } from './feedbackFlow.js';
 import { decisionTrace } from './trace.js';
 import { requirementView } from './requirements.js';
 import { activeLink, reviewData } from './goals.js';
@@ -25,16 +28,17 @@ export function projectTrace(project, full) {
         ...g.reviews.map(r=>({ at:r.at,title:r.decision,detail:summary(r.reason,r.next) })),
       ] };
   });
-  const needs = project.needs.map(n=>{
+  const needs = feedbackItems(project).filter(n=>full || n.kind!=='bug').map(n=>{
     const view = requirementView(project,n);
     const common = { id:n.id,title:n.problem,status:view.implementationStatus };
     if (!full) return common;
+    const flow=flowFor(project,n);
     const link = activeLink(project,n);
-    return { ...common, detail:summary(n.context,n.outcome,n.quotes,n.acceptanceCriteria,view.priorityScore!=null ? '优先级 '+view.priorityScore+'/100' : ''), at:n.submittedAt, opportunity:n.opportunityId,
+    return { ...common, flow,bug:flow.kind==='bug',status:flow.stage ?? common.status, detail:summary(n.context,n.outcome,n.quotes,n.acceptanceCriteria,view.priorityScore!=null ? '优先级 '+view.priorityScore+'/100' : ''), at:n.submittedAt, opportunity:n.opportunityId,
       goals:link && [link.primary,...link.related], score:view.priorityScore,
       open:!['已拒绝','已上线'].includes(view.implementationStatus),
-      events:[...n.decisions.map(d=>({at:d.at,title:'规划判断',detail:d.reason})),
-        ...n.links.map(l=>({at:l.at,title:'目标关联',detail:l.reason})),
+      events:[...flowEvents(flow),...(n.decisions ?? []).map(d=>({at:d.at,title:'规划判断',detail:d.reason})),
+        ...(n.links ?? []).map(l=>({at:l.at,title:'目标关联',detail:l.reason})),
         ...(n.implementationHistory ?? []).map(i=>({at:i.at,title:i.status,detail:i.reason,url:i.release}))],
       releases:(n.implementationHistory ?? []).filter(i=>i.followupId && !published.has(i.followupId)).map(i=>{
         const f = responses.get(i.followupId);
@@ -44,16 +48,13 @@ export function projectTrace(project, full) {
       }),
     };
   });
-  if (full) for (const n of project.bugs ?? []) needs.push({
-    id:n.id,title:n.problem,bug:true,at:n.submittedAt,detail:summary(n.context,n.outcome,n.quotes),status:'已报告',
-  });
   const changes = [...(project.changes ?? []), ...(full ? (project.repositoryHistory ?? []).flatMap(h=>h.changes ?? []) : [])];
   const prds = project.drafts.map(d=>{
     const last = d.versions.at(-1);
     const verdict = d.decisions.find(x=>x.versionId===last.id);
     const sources = new Set(last.context.parts.map(p=>p.needId));
-    return { id:d.id, accepted:full && verdict?.verdict==='accepted' && verdict.at, rejected:verdict?.verdict==='rejected',
-      released:project.needs.some(n=>sources.has(n.id) && n.implementation?.status==='已上线' && n.implementation.at>=verdict?.at),
+    return { id:d.id,repair:d.repair, accepted:full && verdict?.verdict==='accepted' && verdict.at, rejected:verdict?.verdict==='rejected',
+      released:feedbackItems(project).some(n=>sources.has(n.id) && n.implementation?.status==='已上线' && n.implementation.at>=verdict?.at),
       versions:(full ? d.versions : [last]).map(v=>{
         const decision = d.decisions.find(x=>x.versionId===v.id);
         return { id:v.id,title:v.sections.title,at:full ? v.at : undefined,number:d.versions.indexOf(v)+1,

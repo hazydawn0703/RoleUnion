@@ -203,3 +203,17 @@ dialog.trace-dialog { position:fixed; inset:0 0 0 auto; margin:0; padding:0; wid
 .trace-dialog p.trace-advice { background:#eff8f3; padding:10px; color:#105c49; border-radius:8px; }
 .trace-dialog input, .trace-dialog textarea { width:100%; box-sizing:border-box; padding:10px; }
 .trace-dialog textarea { min-height:86px; margin:10px 0; }
+
+.feedback-views { display:flex; flex-wrap:wrap; gap:7px; margin:10px 0; }
+.feedback-views button[aria-pressed=true] { background:#116454; border-color:#116454; color:white; }
+.feedback-case { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; margin:12px 0; }
+.feedback-case .case-meta { font-weight:600; font-size:14px; color:#116454; }
+.feedback-case .case-meta.urgent { color:#ae311b; }
+.feedback-case .case-advice { padding:10px 12px; background:#eff8f4; color:#125843; border-radius:8px; }
+.feedback-case form { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; align-items:start; }
+.feedback-case form button { justify-self:start; }
+.feedback-case form label { display:block; overflow-wrap:anywhere; }
+.feedback-case input[type=checkbox] { width:auto; margin-right:7px; }
+.feedback-case textarea { width:100%; min-height:70px; }
+.feedback-case details[open] > summary { margin-bottom:10px; }
+.feedback-case summary { cursor:pointer; }

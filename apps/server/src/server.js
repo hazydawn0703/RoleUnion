@@ -45,6 +45,7 @@ const assets = {
   '/roleDetails.js': ['text/javascript', new URL('src/roleDetails.js', studio)],
   '/attachmentView.js': ['text/javascript', new URL('src/attachmentView.js', studio)],
   '/workspaceSettings.js': ['text/javascript', new URL('src/workspaceSettings.js', studio)],
+  '/feedbackControls.js': ['text/javascript', new URL('src/feedbackControls.js', studio)],
   '/tracePanel.js': ['text/javascript', new URL('src/tracePanel.js', studio)],
   '/solutionFields.js': ['text/javascript', new URL('src/solutionFields.js', studio)],
   '/goals.js': ['text/javascript', new URL('src/goals.js', studio)],

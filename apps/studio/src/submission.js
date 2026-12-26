@@ -84,7 +84,7 @@ async function openSubmission() {
     if (conversation?.submitted) {
       content.push(block(el('h2', {}, '反馈已提交'),
         conversation.outcomes.map(outcome => el('div', { className: 'outcome' }, outcome.problem,
-          badge(outcome.status === 'reported' ? statuses.reported : outcome.status))),
+          badge(statuses[outcome.status] ?? outcome.status))),
         row(button(iconLabel('refresh-cw', '刷新结果'), update), button(iconLabel('message-square-plus', '开始新对话'), () => {
           id = null;
           sentFiles = [];
@@ -98,7 +98,7 @@ async function openSubmission() {
       if (conversation?.proposed.length && !attempt) {
         content.push(block(el('h2', {}, '确认反馈和交付标准'),
           conversation.proposed.map(need => el('div', { className: 'need-summary' },
-            el('h3', {}, need.kind === 'bug' ? '缺陷' : '需求'), identity('遇到的问题', need.problem), identity('使用场景', need.context), identity('期望结果', need.outcome),
+            el('h3', {}, ({bug:'缺陷',request:'功能需求',experience:'体验优化',guidance:'使用困惑',uncertain:'待判断'})[need.kind]), identity('遇到的问题', need.problem), identity('使用场景', need.context), identity('期望结果', need.outcome),
             identity('使用的影响范围', need.assessment?.impact?.description || '请继续补充影响范围'),
             identity('使用场景的发生频率', need.assessment?.frequency?.description || '请继续补充发生频率'),
             identity('交付标准', el('ol', {}, need.acceptanceCriteria.map(({ scenario, expectedResult }) =>

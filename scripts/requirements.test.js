@@ -281,3 +281,30 @@ test('record history follows immutable versions, with reversible links and versi
   state.goals[0].observation++;
   assert(graph().alerts.some(r=>r.key==='goal:g'));
 });
+
+test('bug and feedback share intake, with a bounded AI suggestion and independent verification', async () => {
+  const {feedbackFlow, planningItem, classifyFeedback, repairScope, analyzeFeedback}=await import('../apps/server/src/feedbackFlow.js');
+  const item={id:randomUUID(),kind:'bug',problem:'重复扣款',context:'checkout',outcome:'one charge',
+    assessment:{impact:{level:'team'},frequency:{level:'daily'}},acceptanceCriteria:[{scenario:'retry',expectedResult:'once'}]};
+  const other={...item,id:randomUUID()};
+  assert.equal(feedbackFlow(item).severity,'致命');
+  const suggestion=await analyzeFeedback(item,[item,other],async(_,prompt,data)=>{
+    assert.deepEqual(data.peers.map(p=>p.id),[other.id]);
+    return {kind:'bug',reason:'duplicate',severity:'严重',route:'修复',similar:[other.id,'unrelated'],next:'verify'};
+  });
+  assert.deepEqual(suggestion.similar,[other.id]);
+  const input={feedback_ids:[item.id,other.id],restore:true,basis:'existing',scope:'billing',acceptance:'one charge'};
+  assert.equal(repairScope([item,other],input).reports.length,2);
+  assert.throws(()=>repairScope([item,other],{...input,feedback_ids:[item.id,item.id]}));
+  assert.throws(()=>repairScope([item],input));
+  const repair={id:'repair',accepted:true,releases:[{requests:[{item:item.id,answer:'已解决'},{item:other.id,answer:'仍未解决'}]}]};
+  assert.equal(feedbackFlow(item,repair,q=>q.answer).stage,'已解决');
+  assert.equal(feedbackFlow(other,repair,q=>q.answer).stage,'需重修');
+  assert.equal(feedbackFlow(item,repair,()=>'尚未试用').stage,'待验证');
+  const update={kind:'experience',reason:'wants new behavior'};
+  assert.throws(()=>classifyFeedback(item,update,'owner',true));
+  classifyFeedback(item,update,'owner',false);
+  assert(planningItem(item));
+  assert.equal(item.kind,'bug');
+  assert.throws(()=>repairScope([item,other],input));
+});
