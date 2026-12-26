@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
+import { readDocuments } from '../apps/server/src/attachments.js';
 import { rolePermissions } from '../apps/server/src/workspaceRoles.js';
 import { HttpError, readBytes } from '../apps/server/src/http.js';
 import { interview } from '../apps/server/src/interview.js';
@@ -8,6 +9,19 @@ import { measureAnalysis, measureRepository } from '../apps/server/src/analysisM
 import { registerProjectTools } from '../apps/server/src/projectTools.js';
 import { projectFields, activeProject, deletionRecord, deletionMatches, reviewDays, nextReview,
   addQuestion, unresolved, registerRelease, releaseUrl } from '../apps/server/src/productRules.js';
+
+test('Studio extracts visible HTML labels and cells without changing Markdown', () => {
+  const file = (name, text) => ({ name, base64: Buffer.from(text).toString('base64') });
+  const html = '<head><title>标题</title></head><body><h2>订单 &amp; 退款</h2>'
+    + '<p hidden>隐藏</p><template>模板</template><button>保存</button>'
+    + '<a href="https://example.org/">入口</a><table><tr><td>金额</td><td>15</td></tr></table></body>';
+  assert.deepEqual(readDocuments([file('page.HTM', html), file('notes.md', '# A &amp; B')]), [
+    { name: 'page.HTM', text: '订单 & 退款\n保存\n入口\n金额\n15' },
+    { name: 'notes.md', text: '# A &amp; B' },
+  ]);
+  assert.throws(() => readDocuments([file('empty.html', '<style>p{}</style><p hidden>隐藏</p>')]),
+    error => error instanceof HttpError && error.status === 422);
+});
 
 test('project tools and role settings agree on read, create, delivery and owner access', () => {
   const tools = {};

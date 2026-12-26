@@ -5,6 +5,9 @@
   "type": "module",
   "engines": { "node": ">=22" },
   "workspaces": ["apps/server", "apps/studio", "packages/storage"],
+  "overrides": {
+    "html-to-text": { "htmlparser2": "12.0.0" }
+  },
   "scripts": {
     "dev": "node --watch apps/server/src/server.js",
     "start": "node apps/server/src/server.js",
