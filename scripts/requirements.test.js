@@ -5,8 +5,8 @@ import { priorityScore, assessmentSchema, implementationStatus, removeUnreviewed
 import { createGitHub, usableSource } from '../apps/server/src/github.js';
 import { createProjects } from '../apps/server/src/projects.js';
 import { activeLink, current, goalSnapshot, manualLink, recordEvidence, recordReview, registerFollowup,
-  pendingFollowups, reviewData, saveGoal } from '../apps/server/src/goals.js';
-import { matchNeed } from '../apps/server/src/opportunities.js';
+  answerFollowup, pendingFollowups, reviewData, saveGoal } from '../apps/server/src/goals.js';
+import { matchNeed, gather, opportunityBoard } from '../apps/server/src/opportunities.js';
 import { validateChange } from '../apps/server/src/spec-validation.mjs';
 import { FileStorage } from '../packages/storage/src/fileStorage.js';
 import { randomUUID } from 'node:crypto';
@@ -150,6 +150,60 @@ test('generated product documents cannot become code-analysis evidence', () => {
   assert.equal(usableSource(file('RoleUnion/projects/project/plans/plan/plan.md')), false);
   assert.equal(usableSource(file('src/app.js')), true);
   assert.equal(usableSource(file('docs/architecture.md')), true);
+});
+
+test('without goals, only an invested scope reaches draft, approval, release and per-source verification', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'roleunion-investment-'));
+  t.after(() => rm(directory, {recursive:true, force:true}));
+  const storage = new FileStorage(directory);
+  const owner = { id:'owner' }, projectId = randomUUID();
+  const projects = createProjects({ storage, analysis:{draft:async data=>{
+    assert.deepEqual(data.goals,[]);
+    assert.deepEqual(data.opportunities[0].decision.solutions[0].changes,['Confirm removal']);
+    return {title:'Manage uploads',problem:'Mistakes',userScenarios:'Remove',currentBehavior:'No removal',
+      desiredBehavior:'Confirm',scope:'One item',openQuestions:''};
+  }}});
+  const act = (action,input) => projects.action(owner,projectId,action,input,randomUUID());
+  const get = () => projects.get(owner,projectId);
+  const read = () => storage.getProject('discovery',projectId);
+  await projects.create(owner,{workspaceId:'owner',name:'Content',goal:'Manage uploaded files'},projectId);
+  const project = read();
+  const conversationId=randomUUID();
+  project.conversations.push({id:conversationId,userId:'reporter',messages:[]});
+  const impact={level:'team',description:'Team',quote:'Team'};
+  const need={id:randomUUID(),conversationId,problem:'Remove uploads',context:'Content',outcome:'Remove',links:[],quotes:[],
+    assessment:{impact,frequency:{level:'daily',description:'Daily',quote:'Daily'}},
+    acceptanceCriteria:[{scenario:'Remove upload',expectedResult:'Confirm removal'}],
+    decisions:[{id:randomUUID(),planId:project.planId,verdict:'accepted'}]};
+  project.needs.push(need);
+  gather(project,need);
+  storage.saveProject('discovery',project);
+  const opportunity=()=>get().opportunities[0];
+  const id=need.opportunityId;
+  const draft=()=>act('draft',{opportunityIds:[id],revision:get().revision,rationale:'Frequent mistakes'});
+  await assert.rejects(draft(),{status:409});
+  await act('opportunity',{id,revision:opportunity().revision,operation:'propose',title:'Removal',
+    changes:['Confirm removal','Archive'],benefit:'Fewer errors',costRisk:'Permissions'});
+  const decision={operation:'decide',stage:'投入',id,revision:opportunity().revision,title:'Remove uploads',reason:'Risk',revisit:'Next release'};
+  assert(opportunity().canInvest && !opportunity().readyToDraft);
+  await assert.rejects(act('opportunity',decision),{status:409});
+  await act('opportunity',{...decision,selected:[opportunity().solutions[0].id+':0']});
+  assert(opportunity().readyToDraft);
+  const created=await draft();
+  assert.equal((await draft()).id,created.id);
+  const ref={draftId:created.id,versionId:created.versionId};
+  const release={...ref,url:'https://example.org/online'};
+  await assert.rejects(act('record-release',release),{status:409});
+  await act('decide-draft',{...ref,verdict:'accepted',reason:'In scope'});
+  await act('record-release',release);
+  await assert.rejects(act('record-release',release),{status:409});
+  const live=read();
+  assert.equal(pendingFollowups(live,'other').length,0);
+  const [request]=pendingFollowups(live,'reporter');
+  answerFollowup(live,'reporter',conversationId,{followupId:request.id,result:'仍未解决',note:'Removal failed'});
+  assert(opportunityBoard(live)[0].alerts.includes('上线后仍有未解决反馈'));
+  saveGoal(live,{title:'Quality',days:7,deadline:'2099-01-01',standards:[{type:'observation',name:'Test',expected:'No mistakes'}]},'owner');
+  assert(!opportunityBoard(live)[0].readyToDraft);
 });
 
 test('incomplete requirements are blocked throughout the pipeline; disconnect preserves evidence and stops writes', async () => {

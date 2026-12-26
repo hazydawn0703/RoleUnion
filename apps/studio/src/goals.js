@@ -1,4 +1,4 @@
-import { invested, solutionSummary, solutionList, solutionFields, reusableSolutions, solutionInput, compareSolutions } from './solutionFields.js';
+import { solutionSummary, solutionList, solutionFields, reusableSolutions, solutionInput, compareSolutions } from './solutionFields.js';
 import { badge, block, button, date, details, el, field, iconLabel, identity, input, muted, row, submit, textarea } from './ui.js';
 
 const grid = (...children) => el('div', { className: 'form-grid' }, ...children);
@@ -147,7 +147,7 @@ function proposalControls(o, opportunities, run) {
 }
 
 function draftSolutions(project, action, items, one) {
-  const ready = items.filter(invested);
+  const ready = items.filter(o => o.readyToDraft);
   if (!ready.length || (!one && ready.length < 2)) return null;
   const form = submit(one ? '从方案起草 PRD' : '合并起草 PRD', data => {
     const opportunityIds = one ? [one.id] : data.getAll('opportunityIds');
@@ -173,7 +173,7 @@ export function opportunityBoard(project, action, navigate, needCard, implementa
       muted('独立用户 ' + o.users + ' · 近 30 天 ' + o.recent + ' 条，前 30 天 ' + o.previous
         + ' 条 · 最高影响 ' + o.severity + '/5 · 最高频率 ' + o.frequency + '/5'),
       o.alerts.length > 0 && el('p', {className:'review-alert'},o.alerts.join(' · ')),
-      linkControls(project,members[0],action),
+      project.goals.length > 0 && linkControls(project,members[0],action),
       details('原始证据与归集纠正', members.map(n => el('div', {className:'evidence'},
         button(n.problem, () => navigate('needs',n.id)), muted(n.quotes.join(' / ')), badge(n.implementationStatus),
         canManage && (targets.length || members.length > 1) && submit('调整归属', data => run('move',{
@@ -188,7 +188,7 @@ export function opportunityBoard(project, action, navigate, needCard, implementa
         muted('可跨方案组合改动。只有确认投入的内容会进入 PRD。'),
         el('div', { innerHTML: solutionList(o,true) }),
         field('机会名称',input('title',o.title,{maxLength:500})),
-        field('决策',choice('stage',['评估','观察','暂缓','投入','归档','已解决'].filter(s=>s !== '投入' || o.primary).map(s=>[s,s]),o.stage)),
+        field('决策',choice('stage',['评估','观察','暂缓','投入','归档','已解决'].filter(s=>s !== '投入' || o.canInvest).map(s=>[s,s]),o.stage)),
         field('决策依据',textarea('reason','',{rows:2})),field('下一步或复评条件',input('revisit')))),
       details('决策记录 · ' + o.history.length,[...o.history].reverse().map(e =>
         identity(date(e.at) + ' · ' + e.type + ' ' + (e.stage || ''),[e.by,e.reason,e.revisit,e.recommendation,solutionSummary(e.solutions),e.source].filter(Boolean).join(' · ')))),
@@ -205,7 +205,9 @@ export function opportunityBoard(project, action, navigate, needCard, implementa
     return [items.length ? el('h2',{}, label + ' · ' + items.length + ' 个机会') : null,
       compare && details('比较方案 · ' + label, el('div',{className:'solution-list',innerHTML:compare})),
       draftSolutions(project, action, items), ...items.map(card)];
-  }), ...(focusId ? [] : [block(el('h2',{},'产品机会池 · ' + waiting.length), muted('尚无主目标、观察中及暂缓的机会在此积累证据。')),
+  }), ...(focusId ? [] : [block(el('h2',{},'产品机会池 · ' + waiting.length), muted(project.goals.length
+    ? '尚无主目标、观察中及暂缓的机会在此积累证据。' : '可以直接在机会池评估方案。负责人选定改动并确认投入后可起草 PRD。')),
+    !project.goals.length && draftSolutions(project, action, waiting),
     ...waiting.filter(o=>!['归档','已解决'].includes(o.stage)).map(card),
     waiting.some(o=>['归档','已解决'].includes(o.stage)) && details('历史机会',waiting.filter(o=>['归档','已解决'].includes(o.stage)).map(card))])];
 }

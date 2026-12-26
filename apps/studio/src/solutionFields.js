@@ -1,10 +1,6 @@
 const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 
-export function invested(o) {
-  return o.stage === '投入' && o.history.findLast(e => e.type === '决策')?.solutions?.length > 0;
-}
-
 export function solutionSummary(solutions = []) {
   return solutions.map(s => s.title + ' · ' + s.changes.join('、')).join('\n');
 }

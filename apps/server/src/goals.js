@@ -32,6 +32,7 @@ export function activeLink(project, need) {
 }
 
 export function canAnalyze(project, need) {
+  if (!project.goals.length && project.opportunities.some(o => o.id === need.opportunityId && o.stage === '投入')) return true;
   const link = activeLink(project, need);
   return Boolean(link?.primary || link?.mode === 'extract');
 }
@@ -68,6 +69,10 @@ export function saveGoal(project, body, by) {
 }
 
 export function goalSnapshot(project, parts, primary) {
+  if (!project.goals.length) {
+    requireThat(!primary, 409, '当前项目尚未设置产品目标。');
+    return [];
+  }
   const links = parts.map(part => part.link);
   requireThat(links.every(link => link?.primary), 409, '请先为每条需求确定主目标。');
   const choices = [...new Set(links.map(link => link.primary))];
