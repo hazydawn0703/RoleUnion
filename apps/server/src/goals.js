@@ -1,3 +1,4 @@
+import { feedbackItems } from './requirements.js';
 import { metric, reviewDays, nextReview, surveyResult } from './productRules.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -20,7 +21,7 @@ export const goalIds = link => link?.primary ? [link.primary, ...link.related] :
 export const activeGoals = project => project.goals.filter(g => g.status === 'active');
 
 export function activeLink(project, need) {
-  const link = need.links.at(-1);
+  const link = need.links?.at(-1);
   if (!link || link.mode === 'auto') return null;
   if (link.by === 'model' && link.decisionId !== need.decisions.at(-1)?.id) return null;
   if (!link.primary) return link;
@@ -47,7 +48,7 @@ export function setLink(project, need, input, by) {
 
 export function manualLink(project, body, by) {
   const input = linkInput.parse(body);
-  const need = project.needs.find(n => n.id === input.needId);
+  const need = feedbackItems(project).find(n => n.id === input.needId);
   const decision = need?.decisions.at(-1);
   requireThat(decision?.planId === project.planId && decision.verdict === 'accepted', 409, '请先确认需求符合规划。');
   requireThat(input.mode === 'assign' ? input.primary : !input.primary && !input.related.length, 422, '请核对主目标和关联目标。');
@@ -105,7 +106,7 @@ export function reviewData(project, goal, today = new Date().toISOString().slice
   const evidence = goal.evidence.filter(e => e.versionId === version.id);
   const surveys = project.followups.filter(f => f.versions.includes(version.id));
   const responses = surveys.filter(f => f.answer).map(f => ({ id: f.id, problem: f.problem, ...f.answer }));
-  const pending = surveys.filter(f => !f.answer && (f.release || project.needs.some(n => n.implementation?.followupId === f.id))).length;
+  const pending = surveys.filter(f => !f.answer && (f.release || feedbackItems(project).some(n => n.implementation?.followupId === f.id))).length;
   const events = new Set();
   const due = today >= version.deadline;
   const scheduled = nextReview(reviews.at(-1)?.at ?? version.at, version.days);
@@ -116,7 +117,7 @@ export function reviewData(project, goal, today = new Date().toISOString().slice
     if (['部分解决', '仍未解决'].includes(f.result)) events.add('用户仍有困难');
     if (f.result === '已解决') events.add('用户确认解决');
   }
-  const opportunities = project.needs.filter(n => activeLink(project, n)?.suggestGoal === goal.id &&
+  const opportunities = feedbackItems(project).filter(n => activeLink(project, n)?.suggestGoal === goal.id &&
     n.decisions.at(-1)?.planId === project.planId && n.decisions.at(-1).verdict === 'accepted')
     .map(n => ({ id: n.links.at(-1).id, problem: n.problem, reason: n.links.at(-1).reason }));
   if (opportunities.some(o => !seen.has(o.id))) events.add('机会池有新依据');
@@ -161,7 +162,7 @@ export function registerFollowup(project, need, release, request) {
 export function pendingFollowups(project, userId) {
   const own = new Set(project.conversations.filter(c => c.userId === userId).map(c => c.id));
   return project.followups.filter(f => own.has(f.conversationId) && !f.answer &&
-    (f.release || project.needs.some(n => n.id === f.needId && n.implementation?.followupId === f.id)))
+    (f.release || feedbackItems(project).some(n => n.id === f.needId && n.implementation?.followupId === f.id)))
     .map(({ id, conversationId, problem, criteria, release }) => ({ id, conversationId, problem, criteria, release }));
 }
 

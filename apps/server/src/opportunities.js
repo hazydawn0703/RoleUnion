@@ -1,9 +1,11 @@
+import { feedbackItems } from './requirements.js';
+import { planningItem } from './feedbackFlow.js';
 import { collect, opportunityFor, portfolio, paused } from './portfolio.js';
 
 export const strategyKey = project => JSON.stringify([project.planId, activeGoals(project).map(g => current(g).id)]);
 export function opportunityBoard(project) {
   const owners = new Map(project.conversations.map(c => [c.id,c.userId]));
-  return portfolio(project, project.needs.filter(n => accepted(project,n)).map(n => {
+  return portfolio(project, feedbackItems(project).filter(n => accepted(project,n)).map(n => {
     const reply = project.followups.find(f => f.id === n.implementation?.followupId)?.answer;
     return { id: n.id, title: n.problem, opportunityId: n.opportunityId, user: owners.get(n.conversationId),
       at: n.submittedAt, link: activeLink(project,n), open: true, quotes: n.quotes, outcome: n.outcome,
@@ -14,12 +16,12 @@ export function opportunityBoard(project) {
 }
 
 export function sourcesFor(project, need) {
-  return project.needs.filter(n => (n === need || (need.opportunityId && n.opportunityId === need.opportunityId))
+  return feedbackItems(project).filter(n => (n === need || (need.opportunityId && n.opportunityId === need.opportunityId))
     && accepted(project,n));
 }
 
 export function gather(project, need) {
-  const related = project.needs.filter(n => n !== need && accepted(project,n) &&
+  const related = feedbackItems(project).filter(n => n !== need && accepted(project,n) &&
     project.peers[[need.id,n.id].sort().join('/')]?.connected &&
     activeLink(project,n)?.primary === activeLink(project,need)?.primary);
   const o = collect(project, need, need.problem, related);
@@ -39,6 +41,7 @@ import { activeGoals, activeLink, current, setLink } from './goals.js';
 import { requireThat } from './http.js';
 
 export function accepted(project, need) {
+  if (!planningItem(need) || need.triageLog?.at(-1)?.close) return false;
   const decision = need.decisions.at(-1);
   return decision?.planId === project.planId && decision.verdict === 'accepted';
 }
@@ -51,7 +54,7 @@ const cited = (need, quote) => need.quotes.some(text => text.includes(quote));
 
 export function changePeer(project, body, by) {
   const { needId, peerId, connected } = z.object({ needId: z.uuid(), peerId: z.uuid(), connected: z.boolean() }).parse(body);
-  requireThat(needId !== peerId && [needId, peerId].every(key => project.needs.some(n => n.id === key && accepted(project, n))),
+  requireThat(needId !== peerId && [needId, peerId].every(key => feedbackItems(project).some(n => n.id === key && accepted(project, n))),
     409, '请核对两条需求的规划裁定。');
   const key = [needId, peerId].sort().join('/');
   project.peers[key] = { needId, peerId, connected, by, at: new Date().toISOString() };
@@ -61,7 +64,7 @@ export async function matchNeed(project, need, match, queue) {
   const previous = need.links.at(-1);
   if (previous && previous.by !== 'model' && previous.mode !== 'auto') return;
   const goals = activeGoals(project).map(g => ({ goalId: g.id, ...current(g) }));
-  const peers = project.needs.filter(n => n !== need && accepted(project, n) &&
+  const peers = feedbackItems(project).filter(n => n !== need && accepted(project, n) &&
     project.peers[[need.id, n.id].sort().join('/')]?.connected !== false).slice(-40);
   if (!goals.length && !peers.length) return;
   const result = await match({ need: summary(need), goals, peers: peers.map(summary),

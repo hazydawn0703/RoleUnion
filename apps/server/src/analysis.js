@@ -1,3 +1,4 @@
+import { feedbackKind, severity } from './feedbackFlow.js';
 import { advicePrompt, adviceSchema } from './portfolio.js';
 import { z } from 'zod';
 import { interview, investigate, inspectRelated } from './interview.js';
@@ -8,7 +9,7 @@ const text = z.string().trim().min(1).max(5000);
 const short = text.max(500);
 export const acceptanceCriteria = z.array(z.object({ scenario: short, expectedResult: short })).min(1).max(8);
 export const complaint = z.object({
-  kind: z.enum(['bug', 'request']), problem: short, context: short, outcome: short,
+  kind: feedbackKind, severity: severity.optional(), problem: short, context: short, outcome: short,
   acceptanceCriteria, quotes: z.array(short).min(1).max(5), assessment: assessmentSchema,
 });
 const reference = z.object({ path: z.string(), start: z.int().positive(), end: z.int().positive() });
@@ -40,10 +41,10 @@ export function createAnalysis(model) {
         'Track each independent goal separately. Keep previously clarified items when asking about another. Present all active items separately for confirmation.',
         'Each item needs acceptanceCriteria: [{scenario, expectedResult}]. Describe a concrete situation or action and the observable result that proves delivery. Cover the outcomes the user requires, including any relevant limits or exceptions.',
         'If a criterion would rely on a guess or a vague term like faster, easier or correct, ask one focused question to resolve it. Ask for measurable thresholds only when needed. Never invent targets or business rules. Keep needs empty until every active item has verifiable criteria. Preserve criteria and their evidence in memory, and update them when the user corrects the requirement.',
-        'Classify each item: bug = existing behavior fails its established expectation; request = new or changed capability. When ambiguous ask what used to work or was promised. For bugs clarify page, reproduction, actual and expected result.',
+        'Classify each item: bug = existing behavior fails its established expectation; request = new or changed capability. When ambiguous ask what used to work or was promised. For bugs ask for page, environment, regression, reproduction, actual and expected result. Set severity to 致命, 严重, 一般 or 轻微 based on impact and frequency. Data loss or incorrect billing is urgent. Use experience for usability improvements, guidance for usage questions (offer verified guidance), uncertain when evidence is missing.',
         'Update memory as a cumulative case record covering each item, confirmed facts, attachment observations, corrections, unresolved questions and exact user quotes. Preserve earlier items and replace superseded facts.',
         'Describe only the user experience. Never invent existing behavior or expose code, repository details, internal checks or credentials.',
-        'Return {memory, reply, needs: [{kind, problem, context, outcome, acceptanceCriteria, quotes, assessment: {impact: {level, description, quote}, frequency: {level, description, quote}}}]}. Quotes must be exact contiguous excerpts from user messages and include the basis for the criteria. Return needs: [] while any required fact is missing. When ready, ask the user to confirm the items and their acceptance criteria.',
+        'Return {memory, reply, needs: [{kind, severity, problem, context, outcome, acceptanceCriteria, quotes, assessment: {impact: {level, description, quote}, frequency: {level, description, quote}}}]}. Quotes must be exact contiguous excerpts from user messages and include the basis for the criteria. Return needs: [] while any required fact is missing. When ready, ask the user to confirm the items and their acceptance criteria.',
         'impact.level: individual (one person), team (one team), teams (multiple teams), organization (whole organization), ecosystem (multiple organizations/all users). frequency.level: rare (one-off/less than monthly), monthly, weekly, daily, continuous (multiple times daily/continuous). Preserve user details in description and verbatim evidence in quote. If the level is ambiguous, ask the user. Preserve assessment evidence in memory.',
       ].join(' '), z.object({ memory: text, reply: text, needs: z.array(complaint) }), messages, memory, lookup);
     },
@@ -74,6 +75,7 @@ export function createAnalysis(model) {
       }
       return { ...result, evidence };
     },
+    feedback: model,
     reminders: (...args) => model(...args),
     opportunityAdvice(data) {
       return model('opportunity-advice', advicePrompt, data, adviceSchema);

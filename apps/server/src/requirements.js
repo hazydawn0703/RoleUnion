@@ -21,14 +21,17 @@ export function priorityScore(assessment) {
     * (Object.keys(frequencyLevels).indexOf(frequency.level) + 1) * 4;
 }
 
+// Original submissions retain their IDs and storage location. All new reports enter needs.
+export const feedbackItems = project => project.bugs?.length ? project.needs.concat(project.bugs) : project.needs;
+
 export function implementationStatus(project, need) {
   if (!hasAssessment(need)) return '待评审';
   if (need.implementation) return need.implementation.status;
-  const planning = need.decisions.at(-1);
+  const planning = need.decisions?.at(-1);
   if (planning?.planId !== project.planId) return '待评审';
   if (planning.verdict === 'rejected') return '已拒绝';
-  const source = need.opportunityId ? project.needs.find(n => n.opportunityId === need.opportunityId &&
-    n.decisions.at(-1)?.planId === project.planId && n.decisions.at(-1)?.verdict === 'accepted') : need;
+  const source = need.opportunityId ? feedbackItems(project).find(n => n.opportunityId === need.opportunityId &&
+    n.decisions?.at(-1)?.planId === project.planId && n.decisions?.at(-1)?.verdict === 'accepted') : need;
   const chosen = project.opportunities?.find(o => o.id === need.opportunityId)?.history.findLast(e => e.type === '决策');
   const approved = project.drafts.some(d => {
     const v = d.versions.at(-1);

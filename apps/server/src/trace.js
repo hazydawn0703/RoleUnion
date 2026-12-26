@@ -48,13 +48,26 @@ export function decisionTrace({ goals, needs, opportunities, prds, actions = [] 
     }
     return key;
   }
+  const clusters = new Map();
   for (const n of needs) {
     const key = 'need:' + n.id;
     const refs = [n.opportunity && 'op:' + n.opportunity, ...goalRefs(n.goals)];
-    add(key, n.bug ? '缺陷' : '反馈', n.title, n.status, n.detail, refs, n.events, n.at);
+    add(key, n.bug ? '缺陷' : '反馈', n.title, n.status, text(n.flow?.severity,n.detail), refs, n.events, n.at);
     for (const r of n.releases ?? []) release(r,[key, ...goalRefs(r.goals)]);
+    if (n.bug && n.flow?.open) {
+      if (n.flow.urgent && n.flow.stage!=='需重修')
+        alert(key,'紧急缺陷待跟进',n.flow.severity+'缺陷 · '+n.flow.stage,[n.at,n.flow.repairId]);
+      if (n.flow.stage==='待确认' && stale(n.at))
+        alert(key,'缺陷长期未处理','已报告至少 7 天，尚未确认修复或调整分类',n.at);
+      const signature = normalize(n.title);
+      if (!clusters.has(signature)) clusters.set(signature,[]);
+      clusters.get(signature).push(key);
+    }
     if (!n.bug && n.open && !n.opportunity && n.score >= 60 && stale(n.at))
       alert(key,'高优先级反馈待归集','优先级 ' + n.score + '/100，已提交至少 7 天', n.at);
+  }
+  for (const rows of clusters.values()) {
+    if (rows.length>=3) alert(rows[0],'重复缺陷，建议评估产品机会',rows.length+' 条未解决报告描述相同，请核实根因和系统性改进空间',rows,rows.slice(1));
   }
   function attachSolution(s, parent) {
     const key = 'solution:' + s.id;
@@ -83,7 +96,7 @@ export function decisionTrace({ goals, needs, opportunities, prds, actions = [] 
         }
       }
       const title = v.title + ' · v' + (v.number ?? index+1);
-      add(key,'PRD',title,v.status,text(v.detail,scope),refs,v.events,v.at);
+      add(key,p.repair?'修复单':'PRD',title,v.status,text(v.detail,scope),refs,v.events,v.at);
       if (index !== versions.length-1 || p.rejected) continue;
       const tokens = [...new Set([...v.needs.map(id=>'need:'+id), ...v.opportunities.flatMap(o =>
         (o.decision?.selected ?? []).map(id=>'change:'+id))])];
@@ -124,6 +137,7 @@ export function decisionTrace({ goals, needs, opportunities, prds, actions = [] 
   }
   for (const item of nodes.values()) item.links = [...edges.get(item.key)];
   for (const a of actions) nodes.get(a.key)?.events.push(event(a.at, '提醒已处理 · ' + a.title, text(a.evidence, a.reason)));
+  alerts.sort((a,b)=>Number(b.title.startsWith('紧急'))-Number(a.title.startsWith('紧急')));
   return { items:[...nodes.values()], alerts };
 }
 
