@@ -179,11 +179,14 @@ export function mountTrace(host, {trace, root, search, switchProject, go, assess
       if (query) input.oninput();
     }));
   }
-  toolbar.append(button('全局搜索',find));
+  const searchButton = button('全局搜索', find, 'trace-search');
+  searchButton.setAttribute('aria-haspopup', 'dialog');
+  toolbar.append(searchButton);
   if (!trace) return;
-  const trigger = button('待跟进 · '+alerts.length,()=>open(reminders),alerts.length?'trace-active':'');
+  const trigger = button('待跟进', () => open(reminders), 'trace-reminders');
+  trigger.setAttribute('aria-haspopup', 'dialog');
+  if (alerts.length) trigger.append(node('span', alerts.length, 'trace-count'));
   toolbar.append(trigger);
-  if (alerts.length) toolbar.append(button(alerts[0].title,()=>open(reminders),'trace-first'));
   for (const control of root.querySelectorAll('[data-trace]')) {
     const key=control.dataset.trace;
     if (index.has(key)) control.onclick=()=>record(key);

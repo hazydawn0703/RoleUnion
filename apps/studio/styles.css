@@ -185,8 +185,8 @@ summary { cursor: pointer; font-weight: 610; color: var(--accent); }
 .solution input[type=checkbox] { width: auto; min-height: 0; flex: none; }
 
 .trace-tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:12px 0; }
-.trace-tools button.trace-active { background:#fff3df; color:#894500; border-color:#f7d198; }
-.trace-tools button.trace-first, button[data-trace] { font-size:13px; color:#116454; width:fit-content; }
+.trace-count { margin-inline-start:.4em; padding:.1em .5em; border-radius:1em; background:#fff3df; color:#894500; }
+button[data-trace] { font-size:13px; color:#116454; width:fit-content; }
 dialog.trace-dialog { position:fixed; inset:0 0 0 auto; margin:0; padding:0; width:min(520px,100vw); max-width:100%; height:100dvh; max-height:100dvh; border:0; border-radius:0; overflow:auto; color:#172a31; background:#fff; box-shadow:-10px 0 45px #0d22391a; overscroll-behavior:contain; }
 .trace-dialog::backdrop { background:#0c1c3559; }
 .trace-dialog .trace-head { position:sticky; inset:0 0 auto; z-index:1; display:flex; align-items:center; gap:10px; background:white; padding:16px; border-bottom:1px solid #e0e6e9; }
