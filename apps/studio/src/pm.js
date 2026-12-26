@@ -440,10 +440,10 @@ async function openProject(path, installUrl) {
     const selected = new Set();
     return details('代码改动与拆并 · ' + groups.length,
       ...groups.map(c => candidateCard(c, selected)),
-      o.stage === '投入' && submit('按所选代码改动起草 PRD', data => {
+      o.readyToDraft && submit('按所选代码改动起草 PRD', data => {
         if (!selected.size) throw new Error('请至少选择一项改动。');
         return action('draft', { candidates: [...selected], revision: project.revision,
-          primary: o.primary, rationale: data.get('rationale') }, 'drafts');
+          primary: o.primary ?? undefined, rationale: data.get('rationale') }, 'drafts');
       }, field('改动范围及取舍理由', textarea('rationale','',{rows:2}))));
   }
 
@@ -460,7 +460,7 @@ async function openProject(path, installUrl) {
         return el('div', { className: 'evidence' },
           identity('目标与场景', part.goal + '\n' + need.context), identity('当前行为', part.current), identity('建议改动', part.change),
           identity('依据与限制', part.reason),
-          project.goals.filter(g => g.id === need.links.at(-1).primary || need.links.at(-1).related.includes(g.id))
+          project.goals.filter(g => g.id === need.links.at(-1)?.primary || need.links.at(-1)?.related.includes(g.id))
             .map(g => identity(g.review.version.title, g.review.version.standards.map(describe).join(' / '))),
           need.analysis.parts.filter(p => p.kind === 'verify').map(p => identity('待核实', p.reason)),
           details('原始反馈及代码依据', need.quotes.map(quote => el('blockquote', {}, quote)),
@@ -561,7 +561,7 @@ async function openProject(path, installUrl) {
         const candidates = version.context.candidateIds;
         if (candidates.some(id => !available.has(id))) throw new Error('来源已变化，请回到产品规划核对方案。');
         return action('draft', { draftId: draft.id, candidates, opportunityIds: version.context.opportunityIds, revision: project.revision,
-          primary: version.context.goals[0].goalId, rationale: version.rationale });
+          primary: version.context.goals[0]?.goalId, rationale: version.rationale });
       })),
     ];
   }

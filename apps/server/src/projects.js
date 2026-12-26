@@ -4,7 +4,7 @@ import { projectFields, activeProject, deletionMatches, deletionRecord, question
   addQuestion, unresolved, registerRelease, releaseUrl } from './productRules.js';
 import { projectTrace } from './projectTrace.js';
 import { assessReminders, resolveReminder, searchTrace } from './trace.js';
-import { updateOpportunity, opportunityFor } from './portfolio.js';
+import { updateOpportunity, opportunityFor, investmentFor } from './portfolio.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { measureAnalysis, measureRepository } from './analysisMetrics.js';
@@ -117,8 +117,8 @@ function draftContext(project, candidateIds, primary, opportunityIds) {
       .map(part => ({ needId: need.id, title: part.title, reason: part.reason, references: part.references })));
   const opportunities = [...new Set(parts.map(p => p.opportunityId))].map(key => {
     const o = project.opportunities?.find(o => o.id === key);
-    const decision = o?.history.findLast(e=>e.type === '决策');
-    requireThat(o?.stage === '投入' && decision?.strategy === strategyKey(project) && decision.primary === parts.find(p=>p.opportunityId === key).link?.primary, 409, '请先由负责人在产品规划中确认机会投入。');
+    const decision = investmentFor(o, strategyKey(project), parts.find(p=>p.opportunityId === key).link?.primary);
+    requireThat(decision, 409, '请先由负责人在产品规划中确认机会投入。');
     return { id: o.id, title: o.title, decision };
   });
   return { parts, opportunities, ...(opportunityIds && { opportunityIds }), unresolved, planId: project.planId, sha: project.sha, candidateIds,
@@ -669,7 +669,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
                 }
               } else if (body.operation === 'decide') {
                 const item = feedbackItems(project).find(n => n.opportunityId === body.id && lead(project,n));
-                if (item && canAnalyze(project,item) && !item.analysis) queue(item);
+                if (item && project.repo && canAnalyze(project,item) && !item.analysis) queue(item);
               }
               return {};
             }
@@ -876,7 +876,6 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               requireThat(Boolean(input.candidates.length) !== Boolean(input.opportunityIds), 422, '请选择方案或具体改动。');
               const context = draftContext(project, [...new Set(input.candidates)], input.primary,
                 input.opportunityIds && [...new Set(input.opportunityIds)]);
-              requireThat(context.opportunities.every(o => o.decision.solutions?.length),409,'请先确认要投入的方案。');
               const rationale = input.rationale;
               const selected = new Set(context.parts.map(p => p.id));
               const shared = project.drafts.find(draft => {
@@ -886,7 +885,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
                 return latest.context.parts.length === context.parts.length && latest.context.parts.every(p => selected.has(p.id))
                   && digest(latest.context.goals) === digest(context.goals)
                   && digest(latest.context.opportunities) === digest(context.opportunities)
-                  && latest.context.parts.every(p => context.parts.some(part => part.id === p.id && part.needId === p.needId && part.link.id === p.link.id));
+                  && latest.context.parts.every(p => context.parts.some(part => part.id === p.id && part.needId === p.needId && part.link?.id === p.link?.id));
               });
               if (shared) return { id: shared.id, versionId: shared.versions.at(-1).id, shared: true };
               const needs = new Map(context.parts.map(part => [part.needId, part]));
@@ -939,7 +938,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               } else if (command === 'edit-draft' || body.verdict === 'accepted') {
                 const available = new Set(activeCandidates(project).map(c => c.id));
                 requireThat(version.context.candidateIds.every(id => available.has(id)), 409, '改动已更新，请重新生成。');
-                const current = draftContext(project, version.context.candidateIds, version.context.goals[0].goalId, version.context.opportunityIds);
+                const current = draftContext(project, version.context.candidateIds, version.context.goals[0]?.goalId, version.context.opportunityIds);
                 requireThat(digest(current) === digest(version.context), 409, '目标、规划、代码或改动已更新，请重新生成。');
               }
               if (command === 'edit-draft') {

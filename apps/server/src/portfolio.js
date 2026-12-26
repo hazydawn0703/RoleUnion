@@ -35,6 +35,13 @@ export function collect(state, item, title, peers = []) {
   return opportunity;
 }
 
+export function investmentFor(opportunity, strategy, primary) {
+  if (opportunity?.stage !== '投入') return;
+  const decision = opportunity.history.findLast(e => e.type === '决策');
+  if (decision?.stage === '投入' && decision.solutions?.length && decision.strategy === strategy &&
+      decision.primary === (primary ?? null)) return decision;
+}
+
 // User identifiers are only used for the aggregate. No personal identifiers enter model inputs.
 export function portfolio(state, rows, strategy) {
   const groups = new Map();
@@ -57,6 +64,8 @@ export function portfolio(state, rows, strategy) {
     const evidence = members.map(({ user, ...row }) => row);
     const revision = createHash('sha256').update(JSON.stringify([strategy, evidence, o.history.length])).digest('hex');
     const last = o.history.findLast(e => e.type === '决策');
+    const canInvest = !state.goals?.length || Boolean(primary);
+    const readyToDraft = canInvest && Boolean(investmentFor(o, strategy, primary));
     const alerts = [];
     if (o.ambiguous) alerts.push('存在多个相似机会，请核对归属');
     if (recent >= 3 && recent >= 2 * previous) alerts.push('近 30 天反馈增长');
@@ -66,7 +75,7 @@ export function portfolio(state, rows, strategy) {
     if (!primary && users.size >= 3 && links.length) alerts.push('多位用户反馈，建议核对目标覆盖');
     const severity = Math.max(...members.map(m => m.impact ?? 0));
     const frequency = Math.max(...members.map(m => m.frequency ?? 0));
-    return [{ ...o, revision, primary, related, members: evidence, users: users.size,
+    return [{ ...o, revision, primary, related, canInvest, readyToDraft, members: evidence, users: users.size,
       recent, previous, severity, frequency, alerts, pending: members.filter(m => m.open).map(m => m.id) }];
   }).sort((a,b) => b.alerts.length - a.alerts.length || b.severity - a.severity ||
     b.frequency - a.frequency || b.users - a.users || b.recent - a.recent);
@@ -81,7 +90,7 @@ export async function updateOpportunity(state, items, board, input, by, strategy
   requireThat(parsed.success, 422, '请填写完整的决策、依据与复评条件。');
   const d = parsed.data;
   if (d.operation === 'decide') {
-    requireThat(d.stage !== '投入' || view.primary, 409, '投入前请统一主目标。');
+    requireThat(d.stage !== '投入' || view.canInvest, 409, '投入前请统一主目标。');
     const solutions = d.stage === '投入' ? choose(view, d.selected) : [];
     opportunity.title = d.title;
     opportunity.stage = d.stage;
