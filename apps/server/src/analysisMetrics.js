@@ -37,11 +37,11 @@ export async function measureRepository(name, open) {
   }
 }
 
-export async function measureModel(task, model, request) {
+export async function measureModel(task, { tier, effort }, model, request) {
   const metrics = current.getStore();
   if (!metrics) return request();
   const start = performance.now();
-  const call = { task, model };
+  const call = { task, tier, effort, model };
   metrics.calls.push(call);
   try {
     return await request(body => {

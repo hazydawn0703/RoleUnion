@@ -104,9 +104,19 @@ const assessment = quote => ({
 });
 
 function fakeModel(state) {
-  return createModel({ name: 'integration-model', apiKey: 'integration-only', fetchImpl: async (_url, request) => {
-    const { messages } = JSON.parse(request.body);
+  const env = {
+    ROLEUNION_LLM_FAST_API_KEY: 'quick-key',
+    ROLEUNION_QWEN_WORKSPACE_ID: 'test', ROLEUNION_LLM_DEEP_API_KEY: 'reason-key',
+  };
+  return createModel({ env, fetchImpl: async (url, request) => {
+    const { messages, model } = JSON.parse(request.body);
     const { task, data } = JSON.parse(Array.isArray(messages[1].content) ? messages[1].content[0].text : messages[1].content);
+    const expected = ['clarify', 'inspect-attachments', 'feedback-triage', 'trace-reminders', 'select-files'].includes(task)
+      ? 'quick' : 'reason';
+    assert.equal(model, expected === 'quick' ? 'deepseek-flash' : 'qwen4-max', task);
+    assert.equal(url.href, expected === 'quick' ? 'https://api.deepseek.com/chat/completions'
+      : 'https://test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions');
+    assert.equal(request.headers.authorization, 'Bearer ' + expected + '-key');
     state.calls.push(task);
     let output;
     if (task === 'inspect-attachments') {
@@ -602,7 +612,10 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(first.implementationStatus, '待评审');
     assert.equal(project.needs.find(need => need.conversationId === rejected).implementationStatus, '已拒绝');
     assert.deepEqual(first.analysis.parts.map(part => part.kind), ['change', 'satisfied', 'verify']);
-    assert.deepEqual(first.analysis.metrics.calls.map(c => c.task), ['select-files', 'select-files', 'analyze']);
+    assert.deepEqual(first.analysis.metrics.calls.map(c => [c.task, c.tier, c.model, c.effort]), [
+      ['select-files', 'fast', 'deepseek-flash', 'off'], ['select-files', 'fast', 'deepseek-flash', 'off'],
+      ['analyze', 'deep', 'qwen4-max', 'xhigh'],
+    ]);
     assert.equal(first.analysis.metrics.totalTokens, 120);
     assert.equal(first.analysis.metrics.repositories[0].sha, first.analysis.sha);
     assert.equal(first.analysis.coverage.evidence, 2);

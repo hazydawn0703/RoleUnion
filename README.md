@@ -77,7 +77,12 @@ npm ci
 | 飞书登录 | 设置 `ROLEUNION_FEISHU_APP_ID` 和 `ROLEUNION_FEISHU_APP_SECRET`。在飞书自建应用中启用网页登录，开通基本用户信息权限并发布应用，将 `{ROLEUNION_ORIGIN}/apps/studio/api/feedback/feishu/callback` 添加到重定向 URL。 |
 | 企业微信登录 | 设置 `ROLEUNION_WECOM_CORP_ID`（企业 ID）、`ROLEUNION_WECOM_AGENT_ID` 和 `ROLEUNION_WECOM_SECRET`（自建应用的 AgentId 和 Secret）。配置企业微信授权登录的回调域、应用可信域名和服务器可信 IP，供应用可见范围内的成员登录。回调地址为 `{ROLEUNION_ORIGIN}/apps/studio/api/feedback/wecom/callback`。 |
 | 会话密钥 | 将随机密钥写入 `ROLEUNION_SESSION_SECRET`。可用下方命令生成。 |
-| 模型服务 | 设置 `ROLEUNION_LLM_BASE_URL`、`ROLEUNION_LLM_API_KEY` 和 `ROLEUNION_LLM_DEFAULT_MODEL`。服务需兼容 OpenAI 接口并支持 JSON object 响应和图片输入。模型服务会收到截图、文档名和正文。HTML 只提取静态文本，不执行脚本或加载外部资源。本地会话只记录附件数量和摘要，不保存原文件。分析按任务发送用户反馈、规划、目标标准和相关代码片段。生成复盘建议时还会发送指标、来源说明和回访内容。 |
+| 快速模型 | 设置 `ROLEUNION_LLM_FAST_API_KEY`。仅通过 DeepSeek 官方 API 调用 `deepseek-flash`。反馈分流、提醒和文件筛选关闭思考，澄清需求、附件理解和选仓使用 low。 |
+| 深度推理模型 | 设置百炼北京地域的 `ROLEUNION_QWEN_WORKSPACE_ID` 和 `ROLEUNION_LLM_DEEP_API_KEY`。使用 `qwen4-max`，代码行为核实和目标匹配用 low，裁定、复核、目标评估和机会建议用 high，代码综合分析和 PRD 起草用 xhigh。 |
+
+上述两个密钥和业务空间 ID 都必填。服务端固定使用 [DeepSeek 官方接口](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) 和 [百炼 Qwen4-Max](https://help.aliyun.com/zh/model-studio/qwen4-max)，按任务指定思考强度。调用失败时不会改投另一个模型。
+
+请分别确认两个服务的可读数据范围。快速模型可收到截图、文档名和正文、反馈、候选路径及选文件所需的代码上下文。HTML 只提取静态文本，不执行脚本或加载外部资源。本地会话只记录附件数量和摘要，不保存原文件。深度推理模型按任务接收反馈、规划、目标标准、代码片段、指标、来源说明和回访内容。
 
 ```sh
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"

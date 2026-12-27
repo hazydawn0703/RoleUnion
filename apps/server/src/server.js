@@ -272,7 +272,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const origin = new URL(env.ROLEUNION_ORIGIN || 'http://localhost:' + port).origin;
   const needed = [
     'ROLEUNION_GITHUB_APP_ID', 'ROLEUNION_GITHUB_PRIVATE_KEY', 'ROLEUNION_GITHUB_CLIENT_ID',
-    'ROLEUNION_GITHUB_CLIENT_SECRET', 'ROLEUNION_SESSION_SECRET', 'ROLEUNION_LLM_API_KEY', 'ROLEUNION_LLM_DEFAULT_MODEL',
+    'ROLEUNION_GITHUB_CLIENT_SECRET', 'ROLEUNION_SESSION_SECRET',
   ];
   const missing = needed.filter(key => !env[key]);
   if (missing.length) throw new Error('Missing configuration: ' + missing.join(', '));
@@ -283,11 +283,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     privateKey: env.ROLEUNION_GITHUB_PRIVATE_KEY.replaceAll('\\n', '\n'),
     oauth: { clientId: env.ROLEUNION_GITHUB_CLIENT_ID, clientSecret: env.ROLEUNION_GITHUB_CLIENT_SECRET },
   });
-  const model = createModel({
-    baseUrl: env.ROLEUNION_LLM_BASE_URL,
-    name: env.ROLEUNION_LLM_DEFAULT_MODEL,
-    apiKey: env.ROLEUNION_LLM_API_KEY,
-  });
+  const model = createModel({ env });
   const dataDir = env.ROLEUNION_DATA_DIR || fileURLToPath(new URL('../../../data', import.meta.url));
   createRoleUnionServer({ origin, github, model, storage: new FileStorage(dataDir), sessionSecret: env.ROLEUNION_SESSION_SECRET,
     sendResetCode: createResetMailer(env),

@@ -6,10 +6,15 @@ import { z } from 'zod';
 import { createModel } from '../apps/server/src/llmAccess.js';
 import { measureAnalysis, measureRepository } from '../apps/server/src/analysisMetrics.js';
 
+const env = {
+  ROLEUNION_LLM_FAST_API_KEY: 'sensitive',
+  ROLEUNION_QWEN_WORKSPACE_ID: 'test', ROLEUNION_LLM_DEEP_API_KEY: 'sensitive',
+};
+
 test('model usage is isolated per run, includes cached/reasoning subsets, and excludes content', async () => {
   const run = async n => {
     const metrics = {};
-    const model = createModel({ name: 'requested', apiKey: 'sensitive', fetchImpl: async () => Response.json({
+    const model = createModel({ env, fetchImpl: async () => Response.json({
       model: 'served', choices: [{ message: { content: '{"ok":true}' } }],
       usage: { prompt_tokens: n, completion_tokens: 5, prompt_cache_hit_tokens: 2,
         completion_tokens_details: { reasoning_tokens: 3 }, cost: 0.01, currency: 'CNY' },
@@ -32,12 +37,13 @@ test('model usage is isolated per run, includes cached/reasoning subsets, and ex
 
 test('missing usage is unknown and a failed validation retains reported tokens', async () => {
   const metrics = {};
-  const model = createModel({ name: 'model', apiKey: 'key', fetchImpl: async () => Response.json({
+  const model = createModel({ env, fetchImpl: async () => Response.json({
     choices: [{ message: { content: 'invalid' } }], usage: { total_tokens: 12 },
   }) });
   await assert.rejects(measureAnalysis(metrics, () => model('analyze', '', {}, z.object({}))));
   assert.equal(metrics.totalTokens, 12);
   assert.equal(metrics.calls[0].failed, true);
+  assert.equal(metrics.calls[0].tier, 'deep');
   assert.equal(metrics.inputTokens, null);
   assert.equal(metrics.cost, null);
 });
