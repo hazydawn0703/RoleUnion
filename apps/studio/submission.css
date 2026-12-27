@@ -36,7 +36,6 @@
 }
 .login-stage { display: grid; place-items: center; }
 #email-form { text-align: left; }
-.gallery-room { position: relative; overflow: hidden; border-radius: 26px; }
 .login-controls { display: grid; gap: 16px; min-width: 0; }
 .login-controls h1 { font-size: clamp(24px, 3vw, 32px); }
 #email-form input { min-height: 46px; background: var(--soft); border-color: var(--line); border-radius: 12px; }
@@ -64,7 +63,7 @@
 .provider-logins button:disabled { color: var(--muted); cursor: not-allowed; }
 #email-form[hidden], .provider-logins[hidden], .login-layout #status:empty { display: none; }
 
-.portrait, .whale-sprite {
+.portrait {
   background: url('./whale.webp') center / contain no-repeat;
   filter: drop-shadow(0 10px 9px #193da52b);
 }
@@ -79,61 +78,7 @@
   justify-content: safe center; gap: clamp(14px, 4cqh, 32px);
   padding-bottom: 8cqh; overflow-y: auto;
 }
-.conversation-desk:not(.ongoing) .whale-stage { display: flex; flex-direction: column; }
-.conversation-desk:not(.ongoing) .stage-heading { order: 1; margin: 12px 0 0; }
-.conversation-desk:not(.ongoing) [data-mode=conversation] {
-  height: auto; display: grid; justify-items: center; gap: 18px; text-align: center;
-}
-.conversation-desk:not(.ongoing) [data-mode=conversation] .whale-actor {
-  position: static; width: clamp(60px, 16cqh, 132px); height: auto; aspect-ratio: 1;
-}
-.conversation-desk:not(.ongoing) [data-mode=conversation] .wall-note { position: static; transform: none; }
-.conversation-desk:not(.ongoing) .wall-note strong { display: none; }
-.conversation-desk:not(.ongoing) [data-mode=conversation] .whale-speech {
-  font-size: clamp(22px, 4vw, 34px); font-weight: 500; line-height: 1.35; text-wrap: balance;
-}
-.whale-stage { flex: none; min-width: 0; }
-.stage-heading { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 12px; }
-.stage-heading h1 { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stage-caption { display: flex; align-items: center; gap: 7px; flex: none; color: var(--muted); font-size: 13px; }
-.stage-caption .ui-icon { color: var(--accent); }
-.gallery-room { height: clamp(155px, 35cqh, 300px); }
-.ongoing .gallery-room { height: clamp(110px, 24cqh, 205px); }
-.whale-actor { position: absolute; z-index: 1; left: 7%; bottom: 5%; width: 24%; height: 88%; display: grid; place-items: center; pointer-events: none; container-type: size; }
-.whale-sprite { width: 100%; height: 100%; }
-.wall-note { position: absolute; top: 50%; transform: translateY(-50%); left: 39%; right: 6%; }
-.wall-note strong { display: block; color: var(--accent); font-size: 13px; margin-bottom: 6px; }
-.whale-speech { white-space: pre-wrap; line-height: 1.55; font-size: clamp(16px, 2vw, 25px); font-weight: 600; }
-.ongoing .whale-speech { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.gallery-track { position: absolute; inset: 0; }
-.gallery-frame { position: absolute; inset: 6% 7% 15% 36%; margin: 0; transition: transform .55s ease-out, opacity .4s; }
-.gallery-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.document-card {
-  position: absolute; top: 50%; transform: translateY(-50%); width: 100%;
-  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: center;
-  padding: clamp(8px, 2cqh, 18px); border: 1px solid var(--line); border-radius: 14px; background: var(--soft);
-}
-.document-card .ui-icon { grid-row: 1 / 3; color: var(--accent); font-size: clamp(22px, 5cqh, 36px); }
-.document-card small { color: var(--muted); }
-.document-card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gallery-frame[data-position=before] { transform: translateX(-120%); opacity: 0; }
-.gallery-frame[data-position=after] { transform: translateX(120%); opacity: 0; }
-[data-mode=gallery] .whale-actor { bottom: 17%; height: 77%; }
-[data-mode=gallery] .wall-note { inset: auto 64% 3% 2%; transform: none; text-align: center; }
-[data-mode=gallery] .wall-note strong { display: none; }
-[data-mode=gallery] .whale-speech, .frame-count { font-size: 12px; font-weight: 500; color: var(--muted); }
-.frame-count { position: absolute; right: 7%; bottom: 1%; font-variant-numeric: tabular-nums; }
-.filmstrip { display: flex; gap: 6px; overflow-x: auto; padding: 4px 2px; margin-top: 4px; }
-.filmstrip[hidden], .transcript[hidden], .remove-frame[hidden] { display: none; }
-.film-tile { flex: 0 1 200px; min-width: min(122px, 40%); display: flex; border: 1px solid var(--line); border-radius: 6px; }
-.submission-page .film-tile:has([aria-pressed=true]) { border-color: var(--accent); }
-.film-tile button { padding: 4px 6px; background: transparent; border: 0; min-width: 0; font-size: 12px; }
-.film-tile button:first-child { flex: 1; gap: 6px; justify-content: start; }
-.film-tile button:first-child .ui-icon { font-size: 20px; color: var(--accent); }
-.film-tile img { width: 40px; height: 28px; object-fit: contain; }
-.film-tile span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.film-tile .remove-frame { flex: none; width: 26px; font-size: 16px; }
-
+.transcript[hidden] { display: none; }
 .transcript { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .messages { list-style: none; display: grid; gap: 12px; margin: 0; padding: 4px 8px 8px 0; }
 .messages li { justify-self: start; max-width: min(88%, 75ch); padding: 10px 14px; border-radius: 18px 18px 18px 4px; white-space: pre-wrap; }
@@ -169,22 +114,9 @@
   .provider-logins { grid-template-columns: 1fr; }
   .portrait { width: 124px; }
   .conversation-desk { gap: 8px; padding-top: 12px; }
-  .whale-actor { left: 2%; width: 30%; }
-  .wall-note { left: 36%; right: 4%; }
-  .whale-speech { font-size: 14px; }
   .composer { padding: 10px; gap: 4px; }
 }
 @container (max-height: 480px) {
   .conversation-desk { padding-block: 4px; gap: 4px; }
-  .stage-heading { margin-bottom: 4px; }
-  .gallery-room, .ongoing .gallery-room { height: clamp(48px, 16cqh, 76px); }
-  .document-card { padding: 4px 8px; font-size: 13px; }
-  .document-card small { display: none; }
-  .wall-note strong { display: none; }
-  .whale-speech { font-size: 13px; line-height: 1.2; }
-  .film-tile img { height: 20px; }
   .composer { padding: 4px 8px; gap: 2px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .gallery-frame { transition: none; }
 }
