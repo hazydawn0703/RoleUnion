@@ -5,10 +5,40 @@ import { readDocuments } from '../apps/server/src/attachments.js';
 import { rolePermissions } from '../apps/server/src/workspaceRoles.js';
 import { HttpError, readBytes } from '../apps/server/src/http.js';
 import { interview } from '../apps/server/src/interview.js';
+import { createModel } from '../apps/server/src/llmAccess.js';
 import { measureAnalysis, measureRepository } from '../apps/server/src/analysisMetrics.js';
 import { registerProjectTools } from '../apps/server/src/projectTools.js';
 import { projectFields, activeProject, deletionRecord, deletionMatches, reviewDays, nextReview,
   addQuestion, unresolved, registerRelease, releaseUrl } from '../apps/server/src/productRules.js';
+
+test('both tiers are required and a failed or unknown task never switches endpoint', async () => {
+  const env = {
+    ROLEUNION_LLM_FAST_API_KEY: 'key1',
+    ROLEUNION_QWEN_WORKSPACE_ID: 'test', ROLEUNION_LLM_DEEP_API_KEY: 'key2',
+  };
+  for (const key of Object.keys(env)) {
+    assert.throws(() => createModel({ env: { ...env, [key]: ' ' } }), new RegExp(key));
+  }
+  for (const invalid of ['a.b', 'user@host', 'host/path']) {
+    assert.throws(() => createModel({ env: { ...env, ROLEUNION_QWEN_WORKSPACE_ID: invalid } }),
+      { message: 'Invalid ROLEUNION_QWEN_WORKSPACE_ID' });
+  }
+  const requests = [];
+  const model = createModel({ env, fetchImpl: async (url, request) => {
+    assert.equal(request.redirect, 'error');
+    const { model, reasoning_effort, thinking, enable_thinking } = JSON.parse(request.body);
+    requests.push([url.hostname, request.headers.authorization, model, reasoning_effort, thinking?.type, enable_thinking]);
+    return new Response(null, { status: 503 });
+  } });
+  const run = task => model(task, '', {}, z.object({}));
+  await assert.rejects(run('unassigned'), /Unrouted/);
+  await assert.rejects(run('analyze'), /503/);
+  await assert.rejects(run('clarify'), /503/);
+  assert.deepEqual(requests, [
+    ['test.cn-beijing.maas.aliyuncs.com', 'Bearer key2', 'qwen4-max', 'xhigh', undefined, true],
+    ['api.deepseek.com', 'Bearer key1', 'deepseek-flash', 'low', 'enabled', undefined],
+  ]);
+});
 
 test('Studio extracts visible HTML labels and cells without changing Markdown', () => {
   const file = (name, text) => ({ name, base64: Buffer.from(text).toString('base64') });
