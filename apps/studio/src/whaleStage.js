@@ -3,7 +3,7 @@ import { el, icon, iconLabel } from './ui.js';
 
 const viewingTime = 1650;
 
-export function createWhaleStage(projectName, removeFile) {
+export function createWhaleStage(projectName, controls, removeFile) {
   const actor = el('div', { className: 'whale-actor', 'aria-hidden': 'true' },
     el('div', { className: 'whale-sprite' }));
   const track = el('div', { className: 'gallery-track' });
@@ -12,10 +12,11 @@ export function createWhaleStage(projectName, removeFile) {
   const count = el('span', { className: 'frame-count' });
   const reel = el('div', { className: 'filmstrip', role: 'group', 'aria-label': '会话附件' });
   const scene = el('div', { className: 'gallery-room' }, track, actor,
-    el('div', { className: 'wall-note' }, el('strong', {}, '小鲸'), speech), count);
+    el('div', { className: 'wall-note' }, speech), count);
   const title = el('h1', { title: projectName }, projectName);
-  const heading = el('header', { className: 'stage-heading' }, title, caption);
-  const node = el('section', { className: 'whale-stage', 'aria-label': '小鲸活动区' }, heading, scene, reel);
+  const identity = el('div', { className: 'stage-identity' }, title, caption);
+  const heading = el('header', { className: 'stage-heading' }, identity, controls);
+  const node = el('section', { className: 'whale-stage', 'aria-label': '反馈对话' }, heading, scene, reel);
   let slides = [];
   let selected;
   let timer;
@@ -50,18 +51,19 @@ export function createWhaleStage(projectName, removeFile) {
     const gallery = index >= 0;
     const doc = gallery && documentFormat(selected);
     scene.dataset.mode = gallery ? 'gallery' : 'conversation';
-    const parent = state.active || gallery ? heading : speech.parentElement;
+    scene.hidden = state.active && !gallery;
+    const parent = state.active || gallery ? identity : speech.parentElement;
     if (title.parentNode !== parent) parent.prepend(title);
-    const [symbol, label] = state.failed ? ['circle-alert', '等待重试'] : state.submitted ? ['circle-check', '反馈已提交']
+    const [symbol, label] = state.failed ? ['circle-alert', '等待重试']
       : timer ? ['scan-eye', doc ? '正在读文档' : '正在看图'] : state.sending ? ['ellipsis', '正在思考']
-      : doc ? ['file-text', '文档信息']
-      : gallery ? ['images', '截图预览'] : state.ready ? ['list-checks', '等待确认'] : [null, ''];
-    if (caption.textContent !== label) caption.replaceChildren(...(label ? iconLabel(symbol, label) : []));
-    const line = state.failed ? '刚才没有发送成功，可以再试一次。'
-      : doc ? (timer ? '我在阅读文档…' : '正在查看文档')
+      : gallery ? (doc ? ['file-text', '文档预览'] : ['images', '截图预览'])
+      : state.activity ? [null, state.activity]
+      : state.ready && !state.submitted ? ['list-checks', '等待确认']
+      : [null, state.active ? '小鲸 · ' + state.messageCount + ' 条消息' : ''];
+    if (caption.textContent !== label) caption.replaceChildren(...(symbol ? iconLabel(symbol, label) : [label]));
+    const line = doc ? (timer ? '我在阅读文档…' : '正在查看文档')
       : gallery ? (timer ? '我在逐张查看截图…' : '正在查看截图')
-      : state.sending ? '让我想一想…' : state.submitted ? '收到，你可以在这里查看处理结果。'
-      : state.reply || '你在哪个页面遇到了问题？';
+      : state.active ? '' : '你在哪个页面遇到了问题？';
     if (speech.textContent !== line) speech.textContent = line;
     track.hidden = count.hidden = !gallery;
     reel.hidden = !slides.length;

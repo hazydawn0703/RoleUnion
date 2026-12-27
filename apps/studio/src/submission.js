@@ -1,6 +1,7 @@
 import { supportedFormats, attachmentHelp, readFile, attachmentNote } from './attachmentView.js';
 import { attachmentAccept, documentFormat, supportsAttachment } from './attachmentTypes.js';
 import { createWhaleStage } from './whaleStage.js';
+import { createTranscriptTools } from './transcriptTools.js';
 import { api as request, badge, block, button, clearNotice, currentPath, el, heading, icon, iconLabel, identity, muted, render, row, show, submit, textarea } from './ui.js';
 
 const statuses = {
@@ -25,7 +26,9 @@ async function openSubmission() {
     await api('/feedback/logout', {});
     location.reload();
   })));
-  const stage = createWhaleStage(info.name, file => {
+  const transcript = el('section', { className: 'transcript', tabIndex: 0, 'aria-label': '对话记录与反馈条目' });
+  const tools = createTranscriptTools(transcript);
+  const stage = createWhaleStage(info.name, tools.node, file => {
     files = files.filter(item => item !== file);
     clearNotice();
     attempt = null;
@@ -40,15 +43,7 @@ async function openSubmission() {
   let sending = false;
   let draft = '';
 
-  const transcript = el('section', { className: 'transcript', tabIndex: 0, 'aria-label': '对话记录与反馈条目' });
   const desk = el('div', { className: 'conversation-desk' }, stage.node, transcript);
-  let followLatest = true;
-  transcript.addEventListener('scroll', () => {
-    followLatest = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop < 24;
-  });
-  new ResizeObserver(() => {
-    if (followLatest) transcript.scrollTop = transcript.scrollHeight;
-  }).observe(transcript);
 
   async function update() {
     if (id) {
@@ -62,9 +57,10 @@ async function openSubmission() {
     const messages = conversation?.messages || [];
     const active = messages.length > 0 || Boolean(attempt) || info.followups.length > 0;
     const position = transcript.scrollTop;
-    const wasFollowing = followLatest;
-    stage.update({ files, sentFiles, sending, failed: Boolean(attempt && !sending), submitted: conversation?.submitted,
-      ready: conversation?.proposed.length, reply: messages.findLast(message => message.role === 'assistant')?.text });
+    tools.reset(messages.length > 0);
+    stage.update({ active, messageCount: messages.length, files, sentFiles, sending, failed: Boolean(attempt && !sending),
+      submitted: conversation?.submitted, ready: conversation?.proposed.length,
+      activity: !messages.length && info.followups.length ? '小鲸回访' : '' });
     let history;
     const content = [];
     let composer;
@@ -88,7 +84,7 @@ async function openSubmission() {
         row(button(iconLabel('refresh-cw', '刷新结果'), update), button(iconLabel('message-square-plus', '开始新对话'), () => {
           id = null;
           sentFiles = [];
-          followLatest = true;
+          tools.follow();
           conversation = null;
           attempt = null;
           draft = '';
@@ -162,7 +158,7 @@ async function openSubmission() {
         if (attempt?.text !== text || attempt?.files !== files) attempt = { text, files, key: crypto.randomUUID() };
         clearNotice();
         sending = true;
-        followLatest = true;
+        tools.follow();
         draft = '';
         view();
         try {
@@ -189,7 +185,7 @@ async function openSubmission() {
         } finally {
           sending = false;
           view();
-          if (followLatest && document.activeElement === document.body && !matchMedia('(pointer: coarse)').matches) {
+          if (tools.following && document.activeElement === document.body && !matchMedia('(pointer: coarse)').matches) {
             document.querySelector('#message')?.focus({ preventScroll: true });
           }
         }
@@ -222,7 +218,7 @@ async function openSubmission() {
     desk.querySelector('.composer')?.remove();
     if (composer) desk.append(composer);
     if (!desk.isConnected) render(desk);
-    transcript.scrollTop = wasFollowing ? transcript.scrollHeight : position;
+    transcript.scrollTop = tools.following ? transcript.scrollHeight : position;
   }
 
   await update();

@@ -36,7 +36,9 @@ const assets = {
   '/whale.webp': ['image/webp', new URL('whale.webp', studio)],
   '/paper-relief.webp': ['image/webp', new URL('paper-relief.webp', studio)],
   '/submission.css': ['text/css', new URL('submission.css', studio)],
+  '/whaleStage.css': ['text/css', new URL('whaleStage.css', studio)],
   '/attachmentTypes.js': ['text/javascript', new URL('src/attachmentTypes.js', studio)],
+  '/transcriptTools.js': ['text/javascript', new URL('src/transcriptTools.js', studio)],
   '/whaleStage.js': ['text/javascript', new URL('src/whaleStage.js', studio)],
   '/submission.js': ['text/javascript', new URL('src/submission.js', studio)],
   '/login.js': ['text/javascript', new URL('src/login.js', studio)],
@@ -132,7 +134,8 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
       const shared = ['/ui.js', '/studioPlatform.js', '/styles.css', '/lucide.css', '/lucide.woff2', '/brand-mark.png', '/favicon.ico'];
       const feedback = path === '/login' || path.startsWith('/submit/') || path.startsWith('/api/submit/')
         || path.startsWith('/api/email/') || path.startsWith('/api/feedback/')
-        || ['/attachmentView.js', '/login.js', '/submission.js', '/submission.css', '/attachmentTypes.js', '/whaleStage.js', '/whale.webp', '/paper-relief.webp'].includes(path);
+        || ['/attachmentView.js', '/login.js', '/submission.js', '/submission.css', '/attachmentTypes.js',
+          '/whaleStage.js', '/whaleStage.css', '/transcriptTools.js', '/whale.webp', '/paper-relief.webp'].includes(path);
       requireThat(shared.includes(path) || workspace !== feedback, 404, '找不到此页面。');
       if (path === '/mcp') {
         requireThat(!request.headers.origin || request.headers.origin === origin, 403, '请求来源无效。');

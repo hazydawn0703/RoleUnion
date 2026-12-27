@@ -362,8 +362,10 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await start();
     assert.match(await (await request('/')).text(), /RoleUnion/);
     assert.match(await (await fetch(address + studio + '/')).text(), /提交需求/);
-    assert.equal((await fetch(address + studio + '/attachmentTypes.js')).status, 200);
-    assert.equal((await fetch(address + workspace + '/attachmentTypes.js')).status, 404);
+    for (const path of ['/attachmentTypes.js', '/whaleStage.js', '/whaleStage.css', '/transcriptTools.js']) {
+      assert.equal((await fetch(address + studio + path)).status, 200, path);
+      assert.equal((await fetch(address + workspace + path)).status, 404, path);
+    }
     for (const path of ['/pm.js', '/app.js', '/api/projects', '/api/auth/login', '/mcp', '/projects/' + randomUUID()]) {
       assert.equal((await fetch(address + studio + path)).status, 404, path);
     }
