@@ -237,8 +237,41 @@ test('decision forms preserve each opportunity revision and the exact changes se
     {opportunityId:'first',revision:'rev-first',selected:['shared:1']},
     {opportunityId:'second',revision:'rev-second',selected:['shared:0']},
   ]);
-  const brief = decisionBrief(adjust,{summary:'<Review>', risks:'<Risk>', blockers:['<Unknown>']});
+  const brief = decisionBrief(adjust,{summary:'<Review>', risks:'<Risk>', blockers:['<Unknown>']}, {history:true});
   assert.match(brief,/A &amp; B/);
   assert.match(brief,/&lt;Unknown&gt;/);
   assert.doesNotMatch(brief,/<(?:strange|Guide|Review|Risk|Unknown)>/);
+});
+
+test('one review checklist counts the same unresolved issues as adoption, excluding optional suggestions', async () => {
+  const {reviewState,reviewChecklist} = await import('../apps/studio/src/solutionFields.js');
+  const {unresolved} = await import('../apps/server/src/productRules.js');
+  const review = { blockers: ['状态互斥：<规则>', '失效时间', '统计口径', '清理限制'] };
+  const initial = reviewState(review);
+  assert.equal(initial.label, '待处理 · 4 项');
+  assert.equal(initial.ready, false);
+  assert.match(initial.reason, /4 项未解决/);
+  const html = reviewChecklist(initial, {editable:true});
+  assert.match(html, /采纳前需解决 · 4 项/);
+  assert.match(html, /&lt;规则&gt;/);
+  assert.equal(html.match(/data-review-jump="revise"/g).length, 4);
+  assert.doesNotMatch(reviewChecklist(initial), /button|<规则>/);
+  const optional = {id:'optional',kind:'suggestion',text:'补充备注'};
+  const answer = {text:'已说明'};
+  const amend = {...optional,id:'proposed',text:'修订规则',answer,suggestion:{changes:true}};
+  const team = {id:'team',kind:'blocking',text:'<谁能修改>'};
+  const questions = [optional,team,amend,{...amend,decision:{action:'clarify'}},{...team,answer}];
+  const state = reviewState(review,questions);
+  assert.deepEqual(state.blocking, questions.filter(unresolved));
+  assert.deepEqual(state.suggestions,[optional]);
+  assert.equal(state.total,6);
+  const mixed = reviewChecklist(state, {editable:true,requireDiscussion:true});
+  assert.match(mixed,/答复问题/);
+  assert.match(mixed,/确认修订/);
+  assert.match(mixed,/修订规则/);
+  assert.match(mixed,/&lt;谁能修改&gt;/);
+  assert.doesNotMatch(mixed,/data-review-jump="revise"|补充备注/);
+  assert.equal(reviewState({blockers:[]},[optional]).ready,true);
+  assert.equal(reviewState({blockers:[]},[],true).ready,false);
+  assert.equal(reviewState(undefined).label,'待更新');
 });

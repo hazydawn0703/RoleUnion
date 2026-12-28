@@ -1,6 +1,6 @@
 import { feedbackControls, feedbackFilters, feedbackInput, filterView, quickViews } from './feedbackControls.js';
 import { mountTrace } from './tracePanel.js';
-import { decisionBrief, solutionSummary, trackDecisionEdit } from './solutionFields.js';
+import { decisionBrief, jumpToReview, reviewChecklist, reviewState, solutionSummary, trackDecisionEdit } from './solutionFields.js';
 import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
 
 import { invitation, settings } from './workspaceSettings.js';
@@ -490,7 +490,8 @@ async function openProject(path, installUrl) {
     const ask = pending && project.permissions.includes('project.deliver');
     const answer = pending && project.permissions.includes('project.write');
     return [
-      ...questions.map(q => block(identity(q.kind === 'blocking' ? '阻塞问题' : '建议', q.text),
+      ...questions.map(q => el('section', { className: 'panel', 'data-review-question': q.id },
+        identity(q.kind === 'blocking' ? '阻塞问题' : '建议', q.text),
         q.answer ? identity('答复', q.answer.text) : answer && submit('答复问题', data =>
           action('answer-question', { ...ref, question_id: q.id, answer: data.get('answer') }),
         field('答复', textarea('answer', '', { maxLength: 1500 }))))),
@@ -503,21 +504,49 @@ async function openProject(path, installUrl) {
     ];
   }
 
-  function decisionControls(draft, version) {
+  function repairControls(draft, version) {
     const ref = { draftId: draft.id, versionId: version.id };
-    if (draft.repair) return block(el('h2', {}, '修复单评审'),
+    return block(el('h2', {}, '修复单评审'),
       submit(iconLabel('save', '保存修复单评审'), data => action('decide-draft', { ...ref, ...Object.fromEntries(data) }),
         field('决定', el('select', { name: 'verdict' }, el('option', { value: 'accepted' }, '采纳'),
           el('option', { value: 'returned' }, '退回修改'), el('option', { value: 'rejected' }, '拒绝'))),
         field('评审意见', textarea('reason', '', { rows: 2 }))));
-    if (draft.supersededBy) return button('查看合并后的 PRD', () => navigate('drafts', draft.supersededBy));
+  }
+
+  function decisionEditor(draft, version, state) {
+    if (state.blocking.length) return muted('请先答复团队的阻塞问题，再修订正文或调整方案。');
     const scopes = version.context.opportunities;
-    const opportunities = scopes.map(scope => project.opportunities.find(o => o.id === scope.id));
-    if (project.needs.some(n => n.work?.status === 'queued' && version.context.opportunityIds.includes(n.opportunityId))) {
-      return block(el('p', { role: 'status' }, '正在核对最新反馈，完成后会自动更新此页。'));
-    }
-    const questions = draft.questions?.some(q => q.kind === 'blocking' && !q.answer);
-    const stale = version.stale || !version.review;
+    const opportunities = scopes.map(scope => project.opportunities.find(o => o.id === scope.id)).filter(o => o?.pending.length);
+    const prepare = prepareDraft(action, opportunities, state.stale ? {} : { adjust: scopes });
+    if (state.stale) return prepare || button('查看产品机会', () => navigate('planning'));
+    const revise = details('修订 PRD 正文', submit('保存新版本并重新评审', data => action('edit-draft', {
+      draftId: draft.id, versionId: version.id, sections: Object.fromEntries(data),
+    }), Object.entries(sections).map(([key, label]) =>
+      field(key === 'acceptance' ? '验收条件（来自原始反馈，只读）' : label, textarea(key, version.sections[key], {
+        rows: key === 'title' ? 1 : 4,
+        defaultValue: version.sections[key], required: key !== 'openQuestions', readOnly: key === 'acceptance',
+        maxLength: key === 'acceptance' ? undefined : key === 'title' ? 500 : 5000,
+      })))));
+    revise.dataset.reviewTarget = 'revise';
+    return el('div', { className: 'decision-editor' }, revise, prepare);
+  }
+
+  function teamDiscussion(draft, version, state) {
+    const answered = draft.questions?.filter(q => q.answer && !state.blocking.includes(q)) ?? [];
+    const questions = [...state.blocking, ...state.suggestions, ...answered];
+    const entries = discussion(draft.id, version.id, questions, true);
+    if (!questions.length) return entries;
+    const title = ['团队讨论', state.blocking.length && state.blocking.length + ' 项待答复',
+      state.suggestions.length && state.suggestions.length + ' 条建议（不影响采纳）',
+      answered.length && answered.length + ' 条已答复'].filter(Boolean).join(' · ');
+    const thread = details(title, entries);
+    thread.dataset.reviewTarget = 'discussion';
+    return thread;
+  }
+
+  function decisionControls(draft, version, state) {
+    if (!project.permissions.includes('member.manage')) return muted('等待项目负责人或有编辑权限的管理员决策。');
+    const ref = { draftId: draft.id, versionId: version.id };
     const reason = textarea('reason', '', { rows: 2, required: false, maxLength: 1500 });
     const decide = verdict => async () => {
       if (verdict !== 'accepted' && !reason.value.trim()) {
@@ -530,28 +559,22 @@ async function openProject(path, installUrl) {
     };
     const accept = button('采纳并投入', decide('accepted'), 'primary');
     accept.dataset.accept = '';
-    accept.disabled = stale || questions || Boolean(version.review?.blockers.length);
+    accept.disabled = !state.ready;
+    accept.setAttribute('aria-describedby', 'decision-hint');
     const actions = row(accept, button('暂缓', decide('deferred')), button('不采纳', decide('rejected')));
-    return el('section', { className:'panel decision-card', oninput:event => trackDecisionEdit(event.target) }, el('h2', {}, '产品决策'),
-      stale && el('p', { className:'review-alert' }, '此版本需要更新，请按最新反馈与规划重新生成并评审。'),
-      questions && el('p', { className:'review-alert' }, '请先答复阻塞问题。'),
-      !questions && el('div', { className: 'decision-editor' },
-        prepareDraft(action, opportunities.filter(o=>o?.pending.length), stale ? {} : { adjust: scopes }),
-        !stale && details('修订 PRD 正文', submit('保存新版本并重新评审', data => action('edit-draft', {
-          ...ref, sections: Object.fromEntries(data),
-        }), Object.entries(sections).map(([key, label]) =>
-          field(label, textarea(key, version.sections[key], {
-            defaultValue: version.sections[key], required: key !== 'openQuestions', readOnly: key === 'acceptance',
-            maxLength: key === 'acceptance' ? undefined : key === 'title' ? 500 : 5000,
-          })))))),
-      scopes.map((scope,i) => opportunities[i] && button('查看机会 · ' + scope.title, () => navigate('planning', scope.id))),
-      !stale && (project.permissions.includes('member.manage') ? [
-        field('决策说明（暂缓或不采纳时必填）', reason),
-        muted('采纳后记录本版 PRD 和方案投入。代码合并与生产发布仍需单独授权。'),
-        !accept.disabled && el('p', { 'data-edit-warning':true, hidden:true, role:'status' }, '改动尚未评审，请先生成新版本或撤销改动。'),
-        actions,
-      ] : muted('等待项目负责人或有编辑权限的管理员决策。')));
+    return el('footer', { className: 'decision-actions' },
+      field('决策说明（暂缓或不采纳时必填）', reason),
+      el('div', { id: 'decision-hint', role: 'status' },
+        state.ready ? [
+          muted('采纳后记录本版 PRD 和方案投入。代码合并与生产发布仍需单独授权。'),
+          el('p', { 'data-edit-warning': true, hidden: true }, '改动尚未评审，请先生成新版本或撤销改动。'),
+        ] : row(el('span', {}, state.reason),
+          el('button', { type: 'button', 'data-review-jump': 'checklist' }, '查看待处理项'))),
+      actions);
   }
+
+  const updatingDraft = version => project.needs.some(n =>
+    n.work?.status === 'queued' && version.context.opportunityIds.includes(n.opportunityId));
 
   function draftStatus(draft, version) {
     const decision = draft.decisions.find(item => item.versionId === version.id);
@@ -559,8 +582,9 @@ async function openProject(path, installUrl) {
     if (draft.supersededBy) return '已合并';
     if (version !== draft.versions.at(-1)) return '历史版本';
     if (draft.repair) return '待评审';
-    if (version.stale || !version.review) return '待更新';
-    return version.review.blockers.length ? '待调整' : '待决策';
+    if (version.blocked) return '待补齐';
+    if (updatingDraft(version)) return '更新中';
+    return reviewState(version.review, draft.questions, version.stale).label;
   }
 
   function drafts() {
@@ -589,7 +613,9 @@ async function openProject(path, installUrl) {
     const body = Object.entries(sections).filter(([key]) => key !== 'title').map(([key, label]) =>
       identity(label, version.sections[key] || '无'));
     const delivery = project.changes?.find(change => change.versionId === version.id)?.pull;
-    const provenance = details('规划与代码证据 · ' + (version.context.sha?.slice(0, 8) || '未关联仓库'), version.context.parts.map(item =>
+    const goals = version.context.goals.map(g => identity(g.primary ? '主目标' : '关联目标', g.title + ' · ' + g.standards.map(describe).join(' / ')));
+    const provenance = details('规划与代码证据 · ' + (version.context.sha?.slice(0, 8) || '未关联仓库'),
+      !draft.repair && goals, version.context.parts.map(item =>
       el('div', { className: 'evidence' }, el('strong', {}, item.part.title), identity('规划判断', item.planning.reason),
         identity('影响范围与发生频率', (item.assessment?.impact.description || '待补充') + ' · ' + (item.assessment?.frequency.description || '待补充')),
         muted('优先级：' + (item.priorityScore == null ? '待补充' : item.priorityScore + '/100')),
@@ -597,27 +623,54 @@ async function openProject(path, installUrl) {
         codeEvidence(project, version.context.sha, item.part.references))),
     version.context.unresolved.map(item => el('div', { className: 'evidence' },
       identity('待核实 · ' + item.title, item.reason), codeEvidence(project, version.context.sha, item.references))));
+    const pending = version === latest && !decision && !version.blocked;
+    const product = pending && !draft.repair && !draft.supersededBy;
+    const updating = product && updatingDraft(version);
+    const state = product && !updating ? reviewState(version.review, draft.questions, version.stale) : null;
+    const header = [
+      el('div', { className: 'card-heading' }, el('h2', {}, version.sections.title),
+        badge(state?.ready ? el('span', { 'data-review-label': true }, state.label) : draftStatus(draft, version),
+          decision?.verdict || (state?.ready ? 'accepted' : 'review'))),
+      row(traceLink('prd:'+draft.id+':'+version.id), muted(new Set(version.context.parts.map(p => p.needId)).size + ' 条原始反馈')),
+    ];
+    const explanation = decision && identity('决策说明', decision.reason);
+    let content;
+    if (draft.repair) {
+      content = [identity('既有行为依据', version.rationale), goals, explanation, body, provenance];
+    } else {
+      const article = details('PRD 正文', el('article', { className: 'prd-document' }, body));
+      article.open = !product || state?.ready;
+      const brief = el('div', { className: 'decision-brief', innerHTML: decisionBrief(version.context.opportunities,
+        version.review, { history: !state || state.stale }) });
+      const links = version.context.opportunities.filter(scope => project.opportunities.some(o => o.id === scope.id))
+        .map(scope => button('查看机会 · ' + scope.title, () => navigate('planning', scope.id)));
+      if (links.length) provenance.append(row(links));
+      content = [explanation, el('div', { className: 'prd-reading' }, article, brief, provenance)];
+    }
     return [
       block(el('div', { className: 'form-grid' }, field('PRD 草案', picker), field('版本', versions))),
-      block(el('div', { className: 'card-heading' }, el('h2', {}, version.sections.title),
-        badge(draftStatus(draft, version), decision?.verdict || 'review')),
-        row(traceLink('prd:'+draft.id+':'+version.id), muted(new Set(version.context.parts.map(p => p.needId)).size + ' 条原始反馈')),
-        draft.repair ? identity('既有行为依据', version.rationale)
-          : el('div', { className:'decision-brief', innerHTML: decisionBrief(version.context.opportunities, version.review) }),
-        version.context.goals.map(g => identity(g.primary ? '主目标' : '关联目标', g.title + ' · ' + g.standards.map(describe).join(' / '))),
-        decision && identity('决策说明', decision.reason), body, provenance,
+      state ? el('section', {
+        className: 'panel decision-card', oninput: event => trackDecisionEdit(event.target),
+        onclick: event => jumpToReview(event.target),
+      }, header,
+      state.stale ? el('p', { className: 'review-alert' }, state.reason)
+        : !state.ready && el('div', { innerHTML: reviewChecklist(state, { editable: true, requireDiscussion: true }) }),
+      decisionEditor(draft, version, state), teamDiscussion(draft, version, state), content,
+      !state.stale && decisionControls(draft, version, state))
+      : block(header, updating && el('p', { role: 'status' }, '正在核对最新反馈，完成后会自动更新此页。'), content,
         delivery && el('a', { href: delivery.url, target: '_blank', rel: 'noreferrer' }, '工程变更 PR #' + delivery.number),
         !delivery && project.permissions.includes('project.deliver') && decision?.verdict === 'accepted' && project.takeover?.pull.state === 'merged'
           && button('复制工程变更指令', () => navigator.clipboard.writeText(
             '通过 RoleUnion MCP 为项目 ' + project.id + ' 的 PRD ' + draft.id + ' 版本 ' + version.id + ' 起草工程变更。')),
         version.blocked && el('div', { className: 'blocking-banner' }, '此版本缺少完整的影响范围或发生频率，已拦截评审与导出。补齐需求后，请重新生成 PRD。'),
         decision?.verdict === 'accepted' && !version.blocked && button(iconLabel('download', '导出 Markdown'), () => exportVersion(project, version), 'primary')),
-      version.id === latest.id && discussion(draft.id, version.id, draft.questions, !decision && !draft.supersededBy),
+      !state && version === latest && discussion(draft.id, version.id, draft.questions, !decision && !draft.supersededBy),
       decision?.verdict === 'accepted' && !version.blocked && block(el('h2', {}, '上线与回访'),
         draft.releases?.map(r => el('a', { href: r.url, target: '_blank', rel: 'noreferrer' }, date(r.at) + ' · ' + r.requests.length + ' 条回访')),
         submit('登记发布并发起回访', data => action('record-release', { draftId: draft.id, versionId: version.id, url: data.get('url') }),
           field('发布验证链接', input('url', '', { type: 'url', placeholder: 'https://…', maxLength: 1500 })))),
-      version.id === latest.id && !decision && !version.blocked && decisionControls(draft, version),
+      pending && draft.repair && repairControls(draft, version),
+      pending && draft.supersededBy && button('查看合并后的 PRD', () => navigate('drafts', draft.supersededBy)),
     ];
   }
 
@@ -721,7 +774,7 @@ async function openProject(path, installUrl) {
           show('已复制需求链接。');
         }, 'primary'), el('a', { href: invite, target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '打开用户入口')))),
       tools, el('div', { className: 'workspace-summary' }, identity('待复盘目标', project.goals.filter(g => g.review.events.length).length),
-        identity('待决策 PRD', waiting.filter(d => !d.repair).length), identity('已投入机会', project.opportunities.filter(o => o.stage === '投入').length),
+        identity('待处理 PRD', waiting.filter(d => !d.repair).length), identity('已投入机会', project.opportunities.filter(o => o.stage === '投入').length),
         identity('已采纳 PRD', project.drafts.filter(d => !d.repair && d.decisions.at(-1)?.verdict === 'accepted').length)),
       blocked > 0 && el('div', { className: 'blocking-banner' }, iconLabel('circle-alert', blocked + ' 条需求缺少使用信息，已暂停后续处理。'), button('查看待补齐需求', () => { needFilter = 'blocked'; tab = 'needs'; view(); })),
       !project.repo && el('div', { className: 'connection-banner' }, '仓库未关联，代码分析与治理同步已停止。历史记录仍可查看。'),
