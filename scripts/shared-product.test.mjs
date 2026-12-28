@@ -7,9 +7,86 @@ import { HttpError, readBytes } from '../apps/server/src/http.js';
 import { interview } from '../apps/server/src/interview.js';
 import { createModel } from '../apps/server/src/llmAccess.js';
 import { measureAnalysis, measureRepository } from '../apps/server/src/analysisMetrics.js';
-import { registerProjectTools } from '../apps/server/src/projectTools.js';
+import { engineeringTasks, registerProjectTools } from '../apps/server/src/projectTools.js';
+import { feedbackFlow } from '../apps/server/src/feedbackFlow.js';
+import { collect, portfolio, recommend, invest, reviewDraft, updateOpportunity } from '../apps/server/src/portfolio.js';
+import { decisionTrace } from '../apps/server/src/trace.js';
 import { projectFields, activeProject, deletionRecord, deletionMatches, reviewDays, nextReview,
   addQuestion, unresolved, registerRelease, releaseUrl } from '../apps/server/src/productRules.js';
+
+test('recommendations and reviews leave the opportunity uncommitted until an exact scope is adopted', async () => {
+  const state = {};
+  const report = { id: 'feedback', title: '下架误传内容', user: 'private-reporter', open: true, at: '2026-01-01' };
+  const opportunity = collect(state, report, report.title);
+  const board = () => portfolio(state, [report], 'plan');
+  const view = () => board()[0];
+  const advice = {
+    priority: '中', recommendation: '允许恢复，避免误删', counterEvidence: '暂未核实导出报表', next: '核对历史报表',
+    solutions: [
+      { title: '下架', benefit: '可恢复', costRisk: '核对统计', changes: ['客户侧隐藏', '从当月统计排除'] },
+      { title: '删除', benefit: '立即清理', costRisk: '不可恢复', changes: ['永久删除'] },
+    ],
+  };
+  const sourceRevision = view().revision;
+  const scope = await recommend(state, view(), data => {
+    assert(!JSON.stringify(data).includes(report.user));
+    return advice;
+  });
+  assert.deepEqual(scope.solutions.map(s => s.title), ['下架']);
+  assert.deepEqual(await recommend(state, view(), assert.fail), scope);
+  const alternate = await recommend(state, view(), assert.fail, [scope.selected[1]]);
+  assert.deepEqual(alternate.solutions[0].changes, ['从当月统计排除']);
+  await assert.rejects(recommend(state, view(), assert.fail, [scope.selected[1], scope.selected[1]]), { status: 409 });
+  const review = await reviewDraft((task, prompt, data) => {
+    assert.equal(task, 'prd-review');
+    assert.equal(data.sections.title, report.title);
+    return { summary: '缺少恢复验收', risks: '统计依据待确认', blockers: ['补充验收'], approved: true };
+  }, { sections: { title: report.title }, solutions: scope.solutions, needs: [report.title], evidence: [] });
+  assert.equal(review.approved, undefined);
+  assert.deepEqual(review.blockers, ['补充验收']);
+  await assert.rejects(updateOpportunity(state, [report], board(), {
+    operation: 'decide', id: opportunity.id, revision: view().revision, stage: '投入', title: report.title,
+    reason: '跳过采纳', revisit: '下月', selected: scope.selected,
+  }, 'owner', 'plan'), { status: 422 });
+  const adopt = revision => invest(state, view(), revision, alternate.selected, 'owner', 'plan', '按选定范围采纳');
+  assert.throws(() => adopt(sourceRevision), { status: 409 });
+  assert.equal(opportunity.stage, '评估');
+  const revision = view().revision;
+  const decision = adopt(revision);
+  assert.equal(opportunity.stage, '投入');
+  assert.deepEqual(decision.solutions, alternate.solutions);
+  assert.throws(() => adopt(revision), { status: 409 });
+  assert.equal(opportunity.history.filter(e => e.type === '决策').length, 1);
+  const trace = decisionTrace({ goals: [], needs: [], opportunities: board(), prds: [{
+    id: 'draft', releases: [], deliveries: [], accepted: decision.at, versions: [{
+      id: 'v1', title: report.title, at: report.at, needs: [report.id], opportunities: [{ id: opportunity.id, ...alternate }],
+    }],
+  }] }, Date.parse(decision.at) + 8 * 86400000);
+  assert.deepEqual(trace.alerts.map(a => a.title), ['采纳后待跟进交付']);
+  const prd = trace.items.find(item => item.type === 'PRD');
+  assert(prd.links.includes('solution:' + alternate.solutions[0].id));
+  assert(!prd.detail.includes('客户侧隐藏'));
+});
+
+test('recommendations account for new evidence and cannot bypass a paused opportunity or a missing primary goal', async () => {
+  const state = { goals: [{ id: 'goal' }] };
+  const report = { id: 'f1', open: true };
+  const opportunity = collect(state, report, '导出数据');
+  const board = () => portfolio(state, [report], 'strategy');
+  const recommendForReport = () => recommend(state, board()[0], () => ({
+    priority: '高', recommendation: '核实导出范围', counterEvidence: '待核实', next: '跟进',
+    solutions: ['下载', '发送'].map(title => ({ title, benefit: '方便', costRisk: '大文件', changes: [report.title] })),
+  }));
+  report.title = '导出列表';
+  const first = await recommendForReport();
+  const [view] = board();
+  assert.throws(() => invest(state, view, view.revision, first.selected, 'user', 'strategy', '采纳'), { status: 409 });
+  report.title = '导出筛选结果';
+  assert.notDeepEqual((await recommendForReport()).selected, first.selected);
+  await updateOpportunity(state, [report], board(), { operation: 'decide', id: opportunity.id,
+    revision: board()[0].revision, stage: '暂缓', title: report.title, reason: '稍后再做', revisit: '下月' }, 'owner', 'strategy');
+  await assert.rejects(recommendForReport(), { status: 409 });
+});
 
 test('both tiers are required and a failed or unknown task never switches endpoint', async () => {
   const env = {
@@ -53,6 +130,24 @@ test('Studio extracts visible HTML labels and cells without changing Markdown', 
     error => error instanceof HttpError && error.status === 422);
 });
 
+test('engineering tasks carry stable source keys and never convert an unconfirmed defect to implementation', () => {
+  const approved = [{ id: 'approved', version: 'v1', acceptance: '列表不可见', title: '下架', owner: 'private' }];
+  const issue = { kind: 'bug', problem: '导出失败', context: '点击导出', outcome: '完成下载',
+    acceptanceCriteria: [{ scenario: '导出', expectedResult: '文件可打开', quotes: ['private'] }] };
+  const report = { id: 'report', ...issue, flow: feedbackFlow(issue), submitter: 'private' };
+  const reports = [report, { ...report, id: 'closed', flow: feedbackFlow({ ...issue, status: 'dismissed' }) },
+    { ...report, id: 'investigating', flow: feedbackFlow(issue, { id: 'repair' }) },
+    { ...report, id: 'unrelated', flow: feedbackFlow({ kind: 'request' }) }];
+  const queue = engineeringTasks('a', approved, reports);
+  assert.deepEqual(queue.tasks.map(t => [t.kind, t.dedup_key]), [
+    ['implement', 'a/prd/approved/v1'], ['reproduce', 'a/feedback/report'],
+  ]);
+  assert.equal(queue.tasks[1].acceptance, '导出 → 文件可打开');
+  assert(!JSON.stringify(queue).includes('private'));
+  assert.deepEqual(engineeringTasks('a', approved, [{ id: 'report', triage: issue, flow: report.flow }]), queue);
+  assert.notEqual(engineeringTasks('b', approved, reports).tasks[0].dedup_key, queue.tasks[0].dedup_key);
+});
+
 test('project tools and role settings agree on read, create, delivery and owner access', () => {
   const tools = {};
   registerProjectTools((name, _, shape, permission) => {
@@ -64,7 +159,7 @@ test('project tools and role settings agree on read, create, delivery and owner 
     ['operator', false, true, false], ['viewer', false, false, false],
   ]) {
     const permissions = rolePermissions(role);
-    for (const name of ['list_projects', 'read_project', 'read_approved_prd']) {
+    for (const name of ['list_projects', 'read_project', 'read_approved_prd', 'list_engineering_tasks']) {
       assert(permissions.includes(tools[name].permission));
     }
     assert.equal(permissions.includes(tools.create_project.permission), create);
@@ -112,4 +207,38 @@ test('overlapping analyses keep repository measurements isolated', async () => {
   await Promise.all(metrics.map((item, i) => measureAnalysis(item, () =>
     measureRepository('repo-' + i, async () => ({ sha: String(i) })))));
   assert.deepEqual(metrics.map(m => m.repositories.map(r => r.sha)), [['0'], ['1']]);
+});
+
+test('decision forms preserve each opportunity revision and the exact changes selected across shared solutions', async () => {
+  const { canPrepare, draftInput, scopeFields, decisionBrief } = await import('../apps/studio/src/solutionFields.js');
+  const solution = { id:'shared', title:'<Guide>', changes:['Help','Tour'], benefit:'Faster', costRisk:'A & B' };
+  const items = ['first','second'].map(id => ({
+    id, title:id, revision:'rev-' + id, canInvest:true, pending:[id], stage:'评估', solutions:[solution],
+  }));
+  assert(items.every(canPrepare));
+  for (const change of [{stage:'暂缓'}, {stage:'归档'}, {canInvest:false}, {pending:[]}]) {
+    assert(!canPrepare({...items[0], ...change}));
+  }
+  const adjust = items.map((item,i) => ({ ...item, selected:['shared:' + i], reason:'<strange>' }));
+  const fields = scopeFields(items,{adjust});
+  assert.match(fields, /name="change-first" value="shared:0" checked/);
+  assert.doesNotMatch(fields, /name="change-first" value="shared:1" checked/);
+  assert.match(fields, /name="change-second" value="shared:1" checked/);
+  assert.doesNotMatch(fields, /<Guide>/);
+  const form = new FormData();
+  assert.throws(() => draftInput(form));
+  for (const {id,revision} of items) form.append('scope', id + '/' + revision);
+  assert.deepEqual(draftInput(form).opportunities, items.map(({id,revision})=>({opportunityId:id,revision})));
+  for (const {id} of items) form.append('adjust', id);
+  form.append('change-first','shared:1');
+  assert.throws(() => draftInput(form),/至少选择/);
+  form.append('change-second','shared:0');
+  assert.deepEqual(draftInput(form).opportunities, [
+    {opportunityId:'first',revision:'rev-first',selected:['shared:1']},
+    {opportunityId:'second',revision:'rev-second',selected:['shared:0']},
+  ]);
+  const brief = decisionBrief(adjust,{summary:'<Review>', risks:'<Risk>', blockers:['<Unknown>']});
+  assert.match(brief,/A &amp; B/);
+  assert.match(brief,/&lt;Unknown&gt;/);
+  assert.doesNotMatch(brief,/<(?:strange|Guide|Review|Risk|Unknown)>/);
 });

@@ -6,7 +6,7 @@ import { requirementView } from './requirements.js';
 import { activeLink, reviewData } from './goals.js';
 import { opportunityBoard } from './opportunities.js';
 
-const decisions = { accepted:'已采纳', returned:'已退回', rejected:'已拒绝' };
+const decisions = { accepted:'已采纳', returned:'已退回', rejected:'已拒绝', deferred:'已暂缓', withdrawn:'来源已移除' };
 const summary = (...parts) => parts.flat().filter(v=>v !== undefined && v !== null && v !== '').join(' · ');
 
 export function projectTrace(project, full) {
@@ -53,16 +53,19 @@ export function projectTrace(project, full) {
     const last = d.versions.at(-1);
     const verdict = d.decisions.find(x=>x.versionId===last.id);
     const sources = new Set(last.context.parts.map(p=>p.needId));
-    return { id:d.id,repair:d.repair, accepted:full && verdict?.verdict==='accepted' && verdict.at, rejected:verdict?.verdict==='rejected',
+    return { id:d.id,repair:d.repair, accepted:full && verdict?.verdict==='accepted' && verdict.at,
+      rejected:Boolean(d.supersededBy || ['rejected','deferred','withdrawn'].includes(verdict?.verdict)),
       released:feedbackItems(project).some(n=>sources.has(n.id) && n.implementation?.status==='已上线' && n.implementation.at>=verdict?.at),
       versions:(full ? d.versions : [last]).map(v=>{
         const decision = d.decisions.find(x=>x.versionId===v.id);
         return { id:v.id,title:v.sections.title,at:full ? v.at : undefined,number:d.versions.indexOf(v)+1,
-          status:full ? decisions[decision?.verdict] || '待评审' : '',
+          status:full ? decisions[decision?.verdict] || (d.supersededBy ? '已合并' : d.repair ? '待评审' : '待决策') : '',
           detail:summary(Object.values(v.sections),full ? [v.rationale,summary(v.context.goals?.map(g=>g.title)),...v.context.parts.map(p=>summary(p.part.title,p.part.change))] : []),
           needs:full ? v.context.parts.map(p=>p.needId) : [],
-          opportunities:full ? v.context.opportunities ?? [] : [],goals:full ? v.context.goals?.map(g=>g.goalId) : [],
+          opportunities:full ? v.context.opportunities ?? [] : [],
+          goals:full ? v.context.goals?.map(g=>g.goalId) : [],
           events:[...(full && decision ? [{at:decision.at,title:decisions[decision.verdict],detail:decision.reason}] : []),
+            ...(full && v.review ? [{at:v.at,title:'AI 评审',detail:summary(v.review.summary,v.review.risks,v.review.blockers)}] : []),
             ...(d.questions ?? []).filter(q=>q.revision===v.id).map(q=>({at:q.at,title:'评审问答',detail:summary(q.text,q.answer?.text)}))] };
       }),
       deliveries:changes.filter(c=>c.draftId===d.id && (full || c.versionId===last.id)).map(({id,versionId,pull})=>({

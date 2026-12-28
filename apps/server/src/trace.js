@@ -77,7 +77,6 @@ export function decisionTrace({ goals, needs, opportunities, prds, actions = [] 
   }
   // The solution itself retains its full scope. PRD records show only the changes chosen at decision time.
   for (const o of opportunities) for (const s of o.solutions ?? []) attachSolution(s,'op:' + o.id);
-  const scoped = new Map();
   const overlap = new Map();
   for (const p of prds) {
     const versions = p.versions.map(v => 'prd:' + p.id + ':' + v.id);
@@ -87,19 +86,16 @@ export function decisionTrace({ goals, needs, opportunities, prds, actions = [] 
       const scope = [];
       for (const o of v.opportunities) {
         refs.push('op:' + o.id);
-        const chosen = o.decision?.solutions ?? [];
-        scope.push(text(o.title, o.decision?.reason, changes(chosen)));
+        const proposal = o.decision ?? o;
+        const chosen = proposal.solutions ?? [];
+        scope.push(text(o.title, proposal.reason, changes(chosen)));
         for (const s of chosen) refs.push(attachSolution(s,key));
-        if (index === versions.length-1 && !p.rejected) {
-          if (!scoped.has(o.id)) scoped.set(o.id,[]);
-          scoped.get(o.id).push(v.at);
-        }
       }
       const title = v.title + ' · v' + (v.number ?? index+1);
       add(key,p.repair?'修复单':'PRD',title,v.status,text(v.detail,scope),refs,v.events,v.at);
       if (index !== versions.length-1 || p.rejected) continue;
       const tokens = [...new Set([...v.needs.map(id=>'need:'+id), ...v.opportunities.flatMap(o =>
-        (o.decision?.selected ?? []).map(id=>'change:'+id))])];
+        ((o.decision ?? o).selected ?? []).map(id=>'change:'+id))])];
       const matches = new Set();
       for (const token of tokens) {
         if (overlap.has(token)) matches.add(overlap.get(token));
@@ -126,8 +122,6 @@ export function decisionTrace({ goals, needs, opportunities, prds, actions = [] 
     const refs = goalRefs([o.primary,...o.related]);
     const events = o.history.map(e=>event(e.at, text(e.type,e.stage),text(label(e),changes(e.solutions))));
     add(key,'产品机会',o.title,o.stage, text(o.alerts, last?.reason),refs,events,o.at);
-    if (o.stage === '投入' && stale(last?.at) && !scoped.get(o.id)?.some(at=>at>=last.at))
-      alert(key,'已投入，尚未形成 PRD','确认投入已满 7 天，未找到对应的新草案',last.at);
     if (o.recent >= 3 && o.recent >= 2 * o.previous && (!last || o.members.some(m=>m.at>last.at)))
       alert(key,'反馈增长，待评估','近 30 天 ' + o.recent + ' 条，前 30 天 ' + o.previous + ' 条',o.members.map(m=>m.id));
   }

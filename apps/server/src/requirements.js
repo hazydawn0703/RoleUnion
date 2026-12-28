@@ -30,46 +30,15 @@ export function implementationStatus(project, need) {
   const planning = need.decisions?.at(-1);
   if (planning?.planId !== project.planId) return '待评审';
   if (planning.verdict === 'rejected') return '已拒绝';
-  const source = need.opportunityId ? feedbackItems(project).find(n => n.opportunityId === need.opportunityId &&
-    n.decisions?.at(-1)?.planId === project.planId && n.decisions?.at(-1)?.verdict === 'accepted') : need;
-  const chosen = project.opportunities?.find(o => o.id === need.opportunityId)?.history.findLast(e => e.type === '决策');
-  const approved = project.drafts.some(d => {
-    const v = d.versions.at(-1);
-    return v.context.opportunityIds?.includes(need.opportunityId) && v.context.planId === project.planId
-      && v.context.parts.some(p => p.needId === need.id && p.link?.id === need.links.at(-1)?.id)
-      && v.context.opportunities.some(o => o.id === need.opportunityId && o.decision.at === chosen?.at)
-      && d.decisions.some(r => r.versionId === v.id && r.verdict === 'accepted');
-  });
-  if (approved) return '待开发';
-  if (source?.analysis?.sha !== project.sha || source?.analysis?.decisionId !== source?.decisions.at(-1)?.id) return '待评审';
-  const parts = source.analysis?.parts.filter(part => part.kind === 'change') || [];
-  const decisions = new Map();
-  for (const draft of project.drafts) {
-    const version = draft.versions.at(-1);
-    if (version.context.sha !== project.sha || version.context.planId !== project.planId
-      || version.context.parts.some(item => project.grouping[item.id] !== item.candidateId)) continue;
-    const decision = draft.decisions.find(d => d.versionId === version.id);
-    if (!decision) continue;
-    for (const item of version.context.parts) {
-      if (item.needId !== need.id) continue;
-      if (!decisions.has(item.id) || decisions.get(item.id).at < decision.at) decisions.set(item.id, decision);
-    }
-  }
-  if (parts.length && parts.every(part => decisions.get(part.id)?.verdict === 'accepted')) return '待开发';
-  if (parts.length && parts.every(part => decisions.get(part.id)?.verdict === 'rejected')) return '已拒绝';
+  const resolved = project.drafts.findLast(draft => !draft.repair && !draft.supersededBy &&
+    draft.versions.at(-1).context.parts.some(item => item.needId === need.id) &&
+    draft.versions.at(-1).context.planId === project.planId);
+  const decision = resolved?.decisions.find(d => d.versionId === resolved.versions.at(-1).id);
+  if (decision?.verdict === 'accepted') return '待开发';
+  if (decision?.verdict === 'rejected') return '已拒绝';
   return '待评审';
 }
 
 export function requirementView(project, need) {
   return { ...need, assessment: hasAssessment(need) ? need.assessment : null, blocked: !hasAssessment(need), priorityScore: priorityScore(need.assessment), implementationStatus: implementationStatus(project, need) };
-}
-
-export function removeUnreviewedDrafts(project, candidateIds) {
-  const affected = new Set(candidateIds);
-  project.drafts = project.drafts.filter(draft => {
-    const reviewed = new Set(draft.decisions.map(decision => decision.versionId));
-    draft.versions = draft.versions.filter(version => reviewed.has(version.id)
-      || !version.context.candidateIds.some(id => affected.has(id)));
-    return draft.versions.length > 0;
-  });
 }

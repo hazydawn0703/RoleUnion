@@ -1,7 +1,7 @@
 import { decisionTrace, searchTrace, assessReminders, resolveReminder } from '../apps/server/src/trace.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { priorityScore, assessmentSchema, implementationStatus, removeUnreviewedDrafts } from '../apps/server/src/requirements.js';
+import { priorityScore, assessmentSchema, implementationStatus } from '../apps/server/src/requirements.js';
 import { createGitHub, usableSource } from '../apps/server/src/github.js';
 import { createProjects } from '../apps/server/src/projects.js';
 import { activeLink, current, goalSnapshot, manualLink, recordEvidence, recordReview, registerFollowup,
@@ -118,27 +118,14 @@ test('priority is deterministic, bounded and rejects ungrounded or invalid dimen
   assert.throws(() => assessmentSchema.parse({ ...value('team', 'daily'), frequency: {} }));
 });
 
-test('cleanup removes affected unreviewed versions and preserves reviewed and unrelated history', () => {
-  const version = (id, candidate) => ({ id, context: { candidateIds: [candidate] } });
-  const project = { drafts: [
-    { id: 'mixed', versions: [version('reviewed', 'a'), version('unreviewed', 'a')], decisions: [{ versionId: 'reviewed' }] },
-    { id: 'remove', versions: [version('pending', 'b')], decisions: [] },
-    { id: 'keep', versions: [version('other', 'c')], decisions: [] },
-  ] };
-  removeUnreviewedDrafts(project, ['a', 'b']);
-  assert.deepEqual(project.drafts.map(d => d.id), ['mixed', 'keep']);
-  assert.deepEqual(project.drafts[0].versions.map(v => v.id), ['reviewed']);
-});
-
-test('implementation requires current reviewed scope and a release stays distinct from acceptance', () => {
-  const need = { assessment: { impact: { level: 'team', description: 'Team', quote: 'Team' }, frequency: { level: 'daily', description: 'Daily', quote: 'Daily' } }, decisions: [{ id: 'fit', planId: 'plan', verdict: 'accepted' }],
-    analysis: { sha: 'code', decisionId: 'fit', parts: [{ id: 'part', kind: 'change' }] } };
-  const project = { sha: 'code', planId: 'plan', grouping: { part: 'candidate' }, drafts: [{
-    versions: [{ id: 'v', context: { sha: 'code', planId: 'plan', parts: [{ id: 'part', candidateId: 'candidate' }] } }],
+test('implementation requires a decision on the current PRD and a release stays distinct from acceptance', () => {
+  const need = { id:'need', assessment: { impact: { level: 'team', description: 'Team', quote: 'Team' }, frequency: { level: 'daily', description: 'Daily', quote: 'Daily' } }, decisions: [{ id: 'fit', planId: 'plan', verdict: 'accepted' }] };
+  const project = { planId: 'plan', drafts: [{
+    versions: [{ id: 'v', context: { planId: 'plan', parts: [{ needId: 'need' }] } }],
     decisions: [{ versionId: 'v', verdict: 'accepted', at: '2026-11-29' }],
   }] };
   assert.equal(implementationStatus(project, need), '待开发');
-  project.grouping.part = 'merged';
+  project.planId = 'next';
   assert.equal(implementationStatus(project, need), '待评审');
   need.implementation = { status: '已上线' };
   assert.equal(implementationStatus(project, need), '已上线');
@@ -152,17 +139,32 @@ test('generated product documents cannot become code-analysis evidence', () => {
   assert.equal(usableSource(file('docs/architecture.md')), true);
 });
 
-test('without goals, only an invested scope reaches draft, approval, release and per-source verification', async t => {
+test('without goals or a repository, automatic analysis and review precede one product decision, release and verification', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'roleunion-investment-'));
   t.after(() => rm(directory, {recursive:true, force:true}));
   const storage = new FileStorage(directory);
   const owner = { id:'owner' }, projectId = randomUUID();
-  const projects = createProjects({ storage, analysis:{draft:async data=>{
-    assert.deepEqual(data.goals,[]);
-    assert.deepEqual(data.opportunities[0].decision.solutions[0].changes,['Confirm removal']);
-    return {title:'Manage uploads',problem:'Mistakes',userScenarios:'Remove',currentBehavior:'No removal',
-      desiredBehavior:'Confirm',scope:'One item',openQuestions:''};
-  }}});
+  let block = true;
+  const calls = [];
+  const projects = createProjects({ storage, analysis:{
+    opportunityAdvice: async () => {
+      calls.push('advise');
+      return { priority:'高', recommendation:'Reduce mistakes', counterEvidence:'One report', next:'Verify',
+        solutions:['Removal','Hide'].map(title=>({title,benefit:'Fewer errors',costRisk:'Permissions',changes:['Confirm removal','Archive']})) };
+    },
+    draft:async data=>{
+      calls.push('draft');
+      assert.deepEqual(data.goals,[]);
+      assert.equal(data.opportunities[0].solutions.length,1);
+      return {title:'Manage uploads',problem:'Mistakes',userScenarios:'Remove',currentBehavior:'No removal',
+        desiredBehavior:'Confirm',scope:'One item',openQuestions:''};
+    },
+    reviewDraft:async data=>{
+      calls.push('review');
+      assert.match(data.sections.acceptance,/Confirm removal/);
+      return {summary:'Match',risks:'Permissions',blockers:block ? ['Clarify role'] : []};
+    },
+  }});
   const act = (action,input) => projects.action(owner,projectId,action,input,randomUUID());
   const get = () => projects.get(owner,projectId);
   const read = () => storage.getProject('discovery',projectId);
@@ -180,22 +182,48 @@ test('without goals, only an invested scope reaches draft, approval, release and
   storage.saveProject('discovery',project);
   const opportunity=()=>get().opportunities[0];
   const id=need.opportunityId;
-  const draft=()=>act('draft',{opportunityIds:[id],revision:get().revision,rationale:'Frequent mistakes'});
-  await assert.rejects(draft(),{status:409});
-  await act('opportunity',{id,revision:opportunity().revision,operation:'propose',title:'Removal',
-    changes:['Confirm removal','Archive'],benefit:'Fewer errors',costRisk:'Permissions'});
-  const decision={operation:'decide',stage:'投入',id,revision:opportunity().revision,title:'Remove uploads',reason:'Risk',revisit:'Next release'};
-  assert(opportunity().canInvest && !opportunity().readyToDraft);
-  await assert.rejects(act('opportunity',decision),{status:409});
-  await act('opportunity',{...decision,selected:[opportunity().solutions[0].id+':0']});
-  assert(opportunity().readyToDraft);
-  const created=await draft();
-  assert.equal((await draft()).id,created.id);
+  const wait = async () => {
+    for (let i=0; i<200 && get().needs[0].work.status==='queued'; i++) await delay(5);
+    assert.equal(get().needs[0].work.status,'done');
+    return get().drafts.at(-1);
+  };
+  await act('process',{needId:need.id});
+  const initial=await wait();
+  assert.deepEqual(calls,['advise','draft','review']);
+  assert.equal(initial.versions.length,1);
+  assert.equal(initial.decisions.length,0);
+  assert.equal(opportunity().stage,'评估');
+  const first={draftId:initial.id,versionId:initial.versions[0].id};
+  await assert.rejects(act('decide-draft',{...first,verdict:'accepted'}),{status:409});
+  assert.equal(opportunity().stage,'评估');
+  block=false;
+  const selected=[opportunity().solutions[0].id+':0'];
+  const prepare=()=>act('prepare-draft',{opportunities:[{opportunityId:id,revision:opportunity().revision,selected}]});
+  const created=await prepare();
   const ref={draftId:created.id,versionId:created.versionId};
+  assert.equal(created.id,initial.id);
+  assert.deepEqual(get().drafts[0].versions.at(-1).context.opportunities[0].solutions[0].changes,['Confirm removal']);
+  assert.equal((await prepare()).versionId,created.versionId);
+  assert.deepEqual(calls,['advise','draft','review','draft','review']);
+  await assert.rejects(act('decide-draft',{...first,verdict:'accepted'}),{status:409});
   const release={...ref,url:'https://example.org/online'};
   await assert.rejects(act('record-release',release),{status:409});
-  await act('decide-draft',{...ref,verdict:'accepted',reason:'In scope'});
+  const key = randomUUID();
+  const decide = (verdict='accepted') => projects.action(owner,projectId,'decide-draft',{...ref,verdict},key);
+  await decide();
+  await decide();
+  await assert.rejects(decide('rejected'),{status:409});
+  await assert.rejects(act('decide-draft',{...ref,verdict:'accepted'}),{status:409});
+  assert.equal(get().drafts[0].decisions.length,1);
+  assert.equal(opportunity().stage,'投入');
+  assert.equal(opportunity().pending.length,0);
+  assert.deepEqual(opportunity().history.at(-1).solutions[0].changes,['Confirm removal']);
+  assert.equal(projects.approvedDrafts(owner,projectId).length,1);
+  assert.equal(projects.engineeringTasks(owner,projectId).tasks.length,1);
+  assert.throws(()=>projects.engineeringTasks({id:'other'},projectId),{status:404});
+  await assert.rejects(prepare(),{status:409});
   await act('record-release',release);
+  assert.deepEqual(projects.engineeringTasks(owner,projectId).tasks,[]);
   await assert.rejects(act('record-release',release),{status:409});
   const live=read();
   assert.equal(pendingFollowups(live,'other').length,0);
@@ -203,7 +231,112 @@ test('without goals, only an invested scope reaches draft, approval, release and
   answerFollowup(live,'reporter',conversationId,{followupId:request.id,result:'仍未解决',note:'Removal failed'});
   assert(opportunityBoard(live)[0].alerts.includes('上线后仍有未解决反馈'));
   saveGoal(live,{title:'Quality',days:7,deadline:'2099-01-01',standards:[{type:'observation',name:'Test',expected:'No mistakes'}]},'owner');
-  assert(!opportunityBoard(live)[0].readyToDraft);
+  assert(!opportunityBoard(live)[0].canInvest);
+});
+
+test('proposal refresh preserves human scope, review failures never invest, and adopted reports stay out of new scope', async t => {
+  const directory = await mkdtemp(join(tmpdir(),'roleunion-proposals-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const storage = new FileStorage(directory);
+  const owner = {id:'owner'}, project = randomUUID();
+  let failReview = true;
+  const analysis = {
+    classify: async () => ({verdict:'accepted',reason:'Matches strategy',evidence:[]}),
+    matchGoals: async ({need,peers}) => ({
+      matches:[],reason:'No goals',peers:peers.map(p=>({needId:p.id,quote:need.quotes[0],peerQuote:p.quotes[0]})),
+    }),
+    clarify: async messages => {
+      const text = messages.at(-1).text;
+      const evidence = {description:text,quote:text};
+      return {reply:'Confirm',memory:'',needs:[{
+        problem:text,context:'Uploads',kind:'request',outcome:'Fix',quotes:[text],
+        assessment:{impact:{level:'team',...evidence},frequency:{level:'daily',...evidence}},
+        acceptanceCriteria:[{scenario:text,expectedResult:'Fixed'}],
+      }]};
+    },
+    opportunityAdvice:async()=>({priority:'高',recommendation:'Start small',counterEvidence:'Few reports',next:'Measure',
+      solutions:['Hide','Remove'].map(title=>({title,changes:['Confirm','Log'],benefit:'Less clutter',costRisk:'Storage'}))}),
+    draft:async()=>({title:'Uploads',problem:'Mistakes',userScenarios:'Remove',currentBehavior:'Cannot',
+      desiredBehavior:'Remove',scope:'One item',openQuestions:''}),
+    reviewDraft:async()=>{
+      if (failReview) throw Error('unavailable');
+      return {summary:'Reviewed',risks:'Check',blockers:[]};
+    },
+  };
+  const projects = createProjects({storage,analysis});
+  await projects.create(owner,{workspaceId:owner.id,name:'Content',goal:'Uploads'},project);
+  const get=()=>projects.get(owner,project);
+  const action=(name,input)=>projects.action(owner,project,name,input,randomUUID());
+  const wait=async () => {
+    for(let i=0;i<200 && get().needs.some(n=>n.work?.status==='queued');i++) await delay(5);
+    return get();
+  };
+  const submit=async text=>{
+    const args=['reporter',project,get().invite];
+    const {id}=await projects.start(...args,randomUUID());
+    await projects.message(...args,id,{message:text},randomUUID());
+    const {proposalId}=projects.conversation(...args,id);
+    await projects.submit(...args,id,{proposalId},randomUUID());
+    return wait();
+  };
+  const ref=d=>({draftId:d.id,versionId:d.versions.at(-1).id});
+  const failed=await submit('First');
+  assert.equal(failed.needs[0].work.status,'failed');
+  assert.equal(failed.opportunities[0].stage,'评估');
+  assert.deepEqual(failed.drafts,[]);
+  failReview=false;
+  await action('process',{needId:failed.needs[0].id});
+  const [o]=(await wait()).opportunities;
+  const selected=[o.solutions[1].id+':0'];
+  await action('prepare-draft',{opportunities:[{opportunityId:o.id,revision:o.revision,selected}]});
+  const adjusted = ref(get().drafts[0]);
+  const grouped=await submit('Second');
+  assert.equal(grouped.drafts.length,1);
+  const proposal=grouped.drafts[0];
+  assert.equal(proposal.versions.at(-1).context.parts.length,2);
+  assert.deepEqual(proposal.versions.at(-1).context.opportunities[0].selected,selected);
+  await assert.rejects(action('decide-draft',{...adjusted,verdict:'accepted'}),{status:409});
+  await action('decide-draft',{...ref(proposal),verdict:'accepted'});
+  const extra=await submit('Third');
+  const latest=extra.drafts.at(-1);
+  assert.equal(extra.drafts.length,2);
+  assert.deepEqual(latest.versions.at(-1).context.parts.map(p=>p.problem),['Third']);
+  assert.equal(extra.drafts[0].versions.length,proposal.versions.length);
+  assert.equal(extra.drafts[0].decisions.length,1);
+  assert.equal(projects.approvedDrafts(owner,project).length,1);
+  for (const need of extra.needs.slice(0,2)) {
+    await action('set-implementation',{needId:need.id,status:'已上线',reason:'Delivered',
+      release:'https://example.org/release',revision:get().revision});
+  }
+  assert.deepEqual(projects.engineeringTasks(owner,project).tasks,[]);
+  await assert.rejects(action('feedback-classify',{item:extra.needs[0].id,kind:'bug',reason:'Regression'}),{status:409});
+  await action('feedback-classify',{item:extra.needs[2].id,kind:'bug',reason:'Regression'});
+  assert.equal(get().drafts.at(-1).decisions.at(-1).verdict,'withdrawn');
+  assert.equal(projects.engineeringTasks(owner,project).tasks.at(-1).kind,'reproduce');
+  const more=await submit('Fourth');
+  const fourth = more.drafts.at(-1);
+  const edit = await action('edit-draft',{...ref(fourth),sections:{...fourth.versions.at(-1).sections,scope:'Human scope'}});
+  const changed=await submit('Fifth');
+  const retained=changed.drafts.at(-1).versions.at(-1);
+  assert.equal(retained.id,edit.versionId);
+  assert.equal(retained.sections.scope,'Human scope');
+  assert(retained.stale);
+  await assert.rejects(action('decide-draft',{...ref(changed.drafts.at(-1)),verdict:'accepted'}),{status:409});
+  await action('prepare-draft',{opportunities:[{opportunityId:o.id,revision:changed.opportunities[0].revision}]});
+  const defer={...ref(get().drafts.at(-1)),verdict:'deferred'};
+  await assert.rejects(action('decide-draft',defer),{status:422});
+  await action('decide-draft',{...defer,reason:'Next cycle'});
+  const paused=get().opportunities[0];
+  assert.equal(paused.stage,'暂缓');
+  await action('opportunity',{operation:'decide',id:paused.id,revision:paused.revision,title:paused.title,
+    stage:'评估',reason:'Revisit now',revisit:'One week'});
+  const reopened=await wait();
+  const decline={...ref(reopened.drafts.at(-1)),verdict:'rejected'};
+  await assert.rejects(action('decide-draft',{...decline,reason:' '}),{status:422});
+  await action('decide-draft',{...decline,reason:'Alternative exists'});
+  assert.equal(get().opportunities[0].stage,'归档');
+  assert.equal(get().needs.at(-1).implementationStatus,'已拒绝');
+  assert.equal(projects.approvedDrafts(owner,project).length,1);
 });
 
 test('incomplete requirements are blocked throughout the pipeline; disconnect preserves evidence and stops writes', async () => {
@@ -315,7 +448,9 @@ test('record history follows immutable versions, with reversible links and versi
   assert.doesNotMatch(item('prd:p:1').detail,/Taxes/);
   for (const row of trace.items) for (const link of row.links) assert(item(link).links.includes(row.key));
   assert.equal(searchTrace([{id:1,name:'Finance',trace}],'finance ＃12').hits[0].key,'delivery:p:pr');
-  assert.equal(new Set(trace.alerts.map(a=>a.title)).size,6);
+  assert.deepEqual(new Set(trace.alerts.map(a=>a.title)),new Set([
+    '目标验证未达预期','高优先级反馈待归集','PRD 范围可能重叠','采纳后待跟进交付','代码已合并，待核实上线',
+  ]));
   let calls=0;
   const suggest = () => assessReminders('finance',trace,async(task,_,input)=>{
     calls++;
