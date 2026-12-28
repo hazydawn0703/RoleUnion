@@ -1,4 +1,4 @@
-const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+export const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 
 export function solutionSummary(solutions = []) {
@@ -73,14 +73,81 @@ export function reviewState(review, questions = [], stale = false) {
   const label = stale ? '待更新' : total ? '待处理 · ' + total + ' 项' : '可采纳';
   const reason = stale ? '请按最新反馈与规划重新生成并评审。'
     : total ? '还有 ' + total + ' 项未解决，暂时无法采纳。' : '';
-  return { ai, blocking, suggestions, total, stale, ready: !stale && !total, label, reason };
+  return { ai, recommendations: review?.recommendations, blocking, suggestions, total, stale, ready: !stale && !total, label, reason };
+}
+
+const sentences = new Intl.Segmenter('zh', { granularity:'sentence' });
+const itemPrefix = /^([-*•](?=\s)|[①-⑳]|[（(][0-9一二三四五六七八九十]{1,3}[）)]|[0-9一二三四五六七八九十]{1,3}(?:[、)）]|[.．](?!\d)))/u;
+
+function paragraphs(line) {
+  const chunks = [];
+  if (line.length < 120) chunks.push(line);
+  else {
+    let chunk = '';
+    for (const { segment } of sentences.segment(line)) {
+      for (const part of segment.split(/(?<=；)/u)) {
+        if (chunk && chunk.length + part.length > 100) {
+          chunks.push(chunk);
+          chunk = '';
+        }
+        chunk += part;
+      }
+    }
+    if (chunk) chunks.push(chunk);
+  }
+  return chunks.map(text => {
+    const label = text.match(/^(?:【[^】]{1,20}】|[^：:，。；！？,;!?/\n]{1,20}(?:：|:(?![/\d])))/u)?.[0];
+    return '<p>' + (label ? '<strong>' + escape(label) + '</strong>' + escape(text.slice(label.length)) : escape(text)) + '</p>';
+  }).join('');
+}
+
+// The saved text and editable fields stay plain text. Only fixed markup enters this view.
+export function readingText(text) {
+  const lines = String(text ?? '').trim()
+    .replace(/([。；！？; \t])(?=(?:\d{1,3}(?:[、)）]|[.．](?!\d))|[（(]\d{1,3}[）)]|[①-⑳]))/gu, '$1\n')
+    .replace(/([。；！？;])[ \t]*(?=(?:场景[一二三四五六七八九十\d]*|预期结果)[：:])/gu, '$1\n')
+    .split(/\r\n?|\n/);
+  const blocks = [];
+  let list;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) { list = null; continue; }
+    const heading = line.match(/^#{1,6}\s+(.+)$/u);
+    const marker = line.match(itemPrefix)?.[0];
+    if (heading || /^(?:【[^】]{1,42}】|[一二三四五六七八九十]{1,3}、[^，。；！？：:]{1,30}|[^。；！？]{2,30}[：:])$/u.test(line)) {
+      blocks.push('<h5>' + escape(heading ? heading[1] : line) + '</h5>');
+    } else if (marker) {
+      const tag = /^[-*•]$/.test(marker) ? 'ul' : 'ol';
+      if (list?.tag !== tag) {
+        list = {tag, items:[]};
+        blocks.push(list);
+      }
+      list.items.push({ marker, body: paragraphs(line.slice(marker.length).trimStart()) });
+      continue;
+    } else if (list && (/^\s/.test(raw) || /^预期(?:结果)?[：:]/.test(line))) {
+      list.items.at(-1).body += paragraphs(line);
+      continue;
+    } else blocks.push(paragraphs(line));
+    list = null;
+  }
+  if (!blocks.length) return '';
+  return '<div class="reading-text">' + blocks.map(block => typeof block === 'string' ? block :
+    '<' + block.tag + '>' + block.items.map(({marker,body}) =>
+      '<li><span class="reading-marker">' + escape(marker) + '</span><div>' + body + '</div></li>'
+    ).join('') + '</' + block.tag + '>').join('') + '</div>';
 }
 
 function issueText(text) {
-  const split = text.match(/^(.{3,42}?)[：:]\s*(?=\S)/u);
-  const title = split ? split[1] : text.length > 44 ? text.slice(0, 42) + '…' : text;
-  if (title === text) return '<span>' + escape(text) + '</span>';
-  return '<details><summary>' + escape(title) + '</summary><p>' + escape(split ? text.slice(split[0].length) : text) + '</p></details>';
+  const split = text.match(/^([^：:\r\n]{2,42})(?:[：:](?!\/)|\r?\n)\s*(?=\S)/u);
+  if (!split && text.length <= 44 && !text.includes('\n')) return '<span>' + escape(text) + '</span>';
+  const title = split ? split[1] : [...text].slice(0, 42).join('') + '…';
+  return '<details><summary>' + escape(title) + '</summary>'
+    + readingText(split ? text.slice(split[0].length) : text) + '</details>';
+}
+
+export function recommendationText(item) {
+  return item ? '<p><strong>Agent 建议</strong>' + escape(item.recommendation) + '</p>'
+    + (item.decision ? '<p class="human-choice"><strong>需你决定</strong>' + escape(item.decision) + '</p>' : '') : '';
 }
 
 export function reviewChecklist(state, { editable = false, requireDiscussion = false } = {}) {
@@ -88,19 +155,22 @@ export function reviewChecklist(state, { editable = false, requireDiscussion = f
   if (stale || !total) return '';
   const counts = [ai.length && 'AI 评审 ' + ai.length, blocking.length && '团队讨论 ' + blocking.length].filter(Boolean);
   const first = requireDiscussion && blocking.length > 0;
-  const items = ai.map(text => ({ text, source: 'AI 评审', action: first ? '先处理讨论' : '修订正文', jump: first ? 'discussion' : 'revise' }))
+  const items = ai.map(text => ({ text, source: 'AI 评审', action: first ? '先处理讨论' : '手动修订', jump: first ? 'discussion' : 'revise' }))
     .concat(blocking.map(q => ({ text:q.text, source: q.answer ? '待确认修订' : '团队提问', id:q.id,
       action: q.answer ? '确认修订' : '答复问题', jump:'discussion' })));
   return '<section class="review-check" data-review-target="checklist" tabindex="-1">'
     + '<header><h4>采纳前需解决 · ' + total + ' 项</h4><span>' + counts.join('　·　') + '</span></header>'
+    + (editable && ai.length && !first ? '<div class="agent-offer"><button class="primary" type="button" data-suggest>'
+      + (state.recommendations?.length ? '生成修订稿' : '生成修订建议与草稿') + '</button>'
+      + '<span role="status">Agent 一次处理 ' + ai.length + ' 项，预览不会改动原稿。</span></div>' : '')
     + '<ol>' + items.map((item, i) =>
       '<li><span class="issue-index" aria-hidden="true">' + (i+1) + '</span><div class="issue-copy">'
-      + (counts.length > 1 ? '<small>' + item.source + '</small>' : '') + issueText(item.text) + '</div>'
+      + (counts.length > 1 ? '<small>' + item.source + '</small>' : '') + issueText(item.text)
+      + (i < ai.length ? '<div class="agent-advice">' + recommendationText(state.recommendations?.[i]) + '</div>' : '') + '</div>'
       + (editable ? '<button type="button" data-review-jump="' + item.jump + '"'
         + (item.id ? ' data-question-id="' + escape(item.id) + '"' : '') + '>' + item.action + '</button>' : '') + '</li>').join('')
-    + '</ol><p>' + (editable ? '' : '请联系项目编辑者处理。')
-    + [ai.length && '修订 PRD 或调整方案后重新评审，可一次处理多项。', blocking.length && '团队提问需答复，待确认的修订需作出选择。'].filter(Boolean).join('')
-    + '</p></section>';
+    + '</ol>' + (!editable ? '<p>请联系项目编辑者处理。</p>' : blocking.length ? '<p>请答复团队提问，并确认待处理的修订。</p>' : '')
+    + '</section>';
 }
 
 // Keep the affected issue visible next to the editor. Never write into the user's draft.
@@ -139,19 +209,22 @@ export function jumpToReview(control) {
 }
 
 export function decisionBrief(scopes, review, { history = false } = {}) {
+  const note = (label, text) => text ? '<section class="reading-note"><strong>' + label + '</strong>'
+    + readingText(text) + '</section>' : '';
   const proposed = scopes.map(scope => {
     const { reason, solutions } = scope.decision ?? scope;
     return '<details class="proposal-scope"><summary>方案与改动 · ' + escape(scope.title) + '</summary>'
-      + (reason ? '<p>选择依据 · ' + escape(reason) + '</p>' : '')
+      + note('选择依据', reason)
       + solutions.map(s => '<div><strong>' + escape(s.title) + '</strong>'
-        + '<ul>' + s.changes.map(change => '<li>' + escape(change) + '</li>').join('') + '</ul>'
-        + '<p>预期收益 · ' + escape(s.benefit) + '</p><p>成本与风险 · ' + escape(s.costRisk) + '</p></div>').join('')
+        + '<ul>' + s.changes.map(change => '<li>' + readingText(change) + '</li>').join('') + '</ul>'
+        + note('预期收益', s.benefit) + note('成本与风险', s.costRisk) + '</div>').join('')
       + '</details>';
   }).join('');
   if (!review) return proposed;
-  return proposed + '<details class="assessment"><summary>AI 独立评审 · 覆盖度与风险</summary><p>' + escape(review.summary)
-    + '</p><p>' + escape(review.risks) + '</p>' + (history && review.blockers.length
-      ? '<strong>该版本的评审问题</strong><ul>' + review.blockers.map(item => '<li>' + escape(item) + '</li>').join('') + '</ul>' : '') + '</details>';
+  return proposed + '<details class="assessment"><summary>AI 独立评审 · 覆盖度与风险</summary>'
+    + note('评审结论', review.summary) + note('风险与限制', review.risks) + (history && review.blockers.length
+      ? '<section class="reading-note"><strong>该版本的评审问题</strong><ul>'
+        + review.blockers.map(item => '<li>' + readingText(item) + '</li>').join('') + '</ul></section>' : '') + '</details>';
 }
 
 export function solutionFields() {

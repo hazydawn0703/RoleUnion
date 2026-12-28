@@ -26,7 +26,32 @@
   display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: .65rem;
   align-items: start; padding: .75rem 0; margin: 0;
 }
-.review-check li + li { border-top: 1px solid var(--line); }
+.review-check > ol > li + li { border-top: 1px solid var(--line); }
+.decision-card [data-decisions][hidden], .decision-card .agent-preview[hidden] { display: none; }
+.decision-card .decision-reason { display: grid; gap: .75rem; }
+.decision-card .decision-reason textarea { display: block; width: 100%; resize: none; overflow-y: auto; }
+.decision-card .decision-reason .actions { justify-content: flex-end; }
+.decision-card .agent-offer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .85rem; margin-inline: 1rem;
+  padding: .85rem 0; border-bottom: 1px solid var(--line);
+}
+.agent-offer [role=status] { flex: 1 1 12rem; color: var(--muted); font-size: .82rem; }
+.agent-offer button[aria-busy] { cursor: progress; }
+.decision-card .agent-advice p { display: block; margin: .4rem 0; max-width: 44em; line-height: 1.75; font-size: .88rem; }
+.agent-advice strong { color: var(--accent); margin-inline-end: .55em; font-size: .82rem; }
+.agent-advice .human-choice strong { color: var(--review-warn); }
+.agent-preview { margin: 0 1rem 1rem; border-top: 1px solid var(--line); padding-top: 1rem; scroll-margin-top: 9rem; }
+.decision-card .agent-preview h4 { color: var(--accent); }
+.agent-preview > p { margin: .25rem 0 .85rem; color: var(--muted); font-size: .85rem; }
+.agent-preview > p[role=status] { color: var(--review-warn); }
+.agent-preview .actions { margin-top: 1rem; }
+.decision-card .previous-text { margin: .5rem 0 .8rem; padding: .55rem .75rem; background: color-mix(in srgb, var(--accent) 5%, transparent); border: none; border-radius: .55rem; }
+.decision-card .previous-text > summary { color: var(--muted); font-size: .83rem; font-weight: 500; margin: 0; cursor: pointer; }
+.decision-card .previous-text[open] > summary { margin-bottom: .5rem; }
+.decision-card .agent-preview > details { padding: .65rem 0; border: 0; border-top: 1px solid var(--line); }
+.decision-card .agent-preview > details > summary { cursor: pointer; font-weight: 650; }
+.decision-card .decision-editor textarea:not([name="title"]) { min-height: 7rem; max-height: 55vh; field-sizing: content; }
+.decision-card :is(.decision-editor,.team-review,.prd-main,.decision-brief) > details[open] > summary { color: var(--accent); margin-bottom: .8rem; }
 .issue-index {
   display: grid; place-items: center; color: var(--review-warn); background: var(--review-light);
   font-weight: 650; font-size: .8rem; font-variant-numeric: tabular-nums;
@@ -65,6 +90,9 @@
 .decision-brief ul { padding-inline-start: 1.25rem; }
 .decision-brief .proposal-scope > div { border-top: 1px solid var(--line); padding-top: .7rem; margin-top: .7rem; }
 @container (max-width: 32rem) {
+  .decision-card .agent-offer { margin-inline: .75rem; }
+  .agent-preview { margin-inline: .75rem; }
+  .agent-preview .actions button { flex: 1 1 auto; }
   .review-check > ol { padding-inline: .75rem; }
   .review-check > ol > li { grid-template-columns: auto minmax(0,1fr); gap: .45rem; }
   .review-check button[data-review-jump] { grid-column: 2; }
@@ -73,3 +101,25 @@
 @media (prefers-color-scheme: dark) {
   .workspace-panel .decision-card { --review-warn: #ffd098; --review-light: #3b3029; --review-line: #74573d; }
 }
+
+/* Text shared by the PRD, discussion, and history, including the narrow Workspace panel. */
+.reading-text {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: .62em;
+  min-width: 0; max-width: 44em; font-size: .94rem; line-height: 1.8;
+  white-space: normal; overflow-wrap: anywhere; line-break: strict;
+}
+.reading-text :is(h5, p, ul, ol), .decision-card .reading-text p {
+  margin: 0; font-size: inherit; line-height: inherit; white-space: pre-wrap;
+}
+.reading-text h5 { line-height: 1.55; font-weight: 680; }
+.reading-text h5:not(:first-child) { margin-top: .5em; padding-top: .9em; border-top: 1px solid var(--line); }
+.reading-text p > strong { font-weight: 650; }
+.reading-text > :is(ul, ol) { display: grid; gap: .65em; padding: 0; list-style: none; }
+.reading-text li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5em; }
+.reading-text li + li { border: none; }
+.reading-text li > div { display: grid; gap: .2em; }
+.reading-marker { color: var(--accent); font-weight: 650; font-variant-numeric: tabular-nums; }
+.reading-note { margin-block-start: .8rem; min-width: 0; }
+.reading-note > strong { display: block; font-size: .85rem; color: var(--accent); margin-block-end: .15rem; }
+.issue-copy .reading-text { font-size: .9rem; margin-block-start: .3em; }
+.decision-brief li:has(> .reading-text) + li { margin-top: .35rem; }

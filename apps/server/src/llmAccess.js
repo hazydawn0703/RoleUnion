@@ -24,6 +24,7 @@ const coreTasks = {
   'assess-goal': deep,
   'opportunity-advice': deep,
   'prd-review': deep,
+  'review-revision': deep,
   draft: deepMax,
 };
 

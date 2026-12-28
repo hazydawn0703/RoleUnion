@@ -50,6 +50,7 @@ const assets = {
   '/feedbackControls.js': ['text/javascript', new URL('src/feedbackControls.js', studio)],
   '/tracePanel.js': ['text/javascript', new URL('src/tracePanel.js', studio)],
   '/solutionFields.js': ['text/javascript', new URL('src/solutionFields.js', studio)],
+  '/prdActions.js': ['text/javascript', new URL('src/prdActions.js', studio)],
   '/goals.js': ['text/javascript', new URL('src/goals.js', studio)],
   '/studioPlatform.js': ['text/javascript', new URL('src/studioPlatform.js', studio)],
   '/ui.js': ['text/javascript', new URL('src/ui.js', studio)],

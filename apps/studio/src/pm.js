@@ -1,6 +1,7 @@
 import { feedbackControls, feedbackFilters, feedbackInput, filterView, quickViews } from './feedbackControls.js';
 import { mountTrace } from './tracePanel.js';
-import { decisionBrief, jumpToReview, reviewChecklist, reviewState, solutionSummary, trackDecisionEdit } from './solutionFields.js';
+import { decisionBrief, readingText, reviewChecklist, reviewState, solutionSummary, trackDecisionEdit } from './solutionFields.js';
+import { decisionPanel, handleReviewClick } from './prdActions.js';
 import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
 
 import { invitation, settings } from './workspaceSettings.js';
@@ -279,7 +280,7 @@ async function openProject(path, installUrl) {
   let kindFilter='',severityFilter='';
 
   const inProgress = () => project.needs.some(n => n.work?.status === 'queued');
-  const editing = () => document.querySelector('dialog[open], details[open] form, form :focus, textarea:focus, [aria-busy=true], [data-edited]');
+  const editing = () => document.querySelector('dialog[open], details[open] form, form :focus, textarea:focus, [aria-busy=true], [data-edited], .agent-preview, .decision-reason');
   function watch(current) {
     clearTimeout(timer);
     if (!inProgress()) return;
@@ -485,14 +486,15 @@ async function openProject(path, installUrl) {
       }));
   }
 
+  const reading = text => el('div', { innerHTML: readingText(text) });
   function discussion(draftId, versionId, questions = [], pending) {
     const ref = { draftId, versionId };
     const ask = pending && project.permissions.includes('project.deliver');
     const answer = pending && project.permissions.includes('project.write');
     return [
       ...questions.map(q => el('section', { className: 'panel', 'data-review-question': q.id },
-        identity(q.kind === 'blocking' ? '阻塞问题' : '建议', q.text),
-        q.answer ? identity('答复', q.answer.text) : answer && submit('答复问题', data =>
+        identity(q.kind === 'blocking' ? '阻塞问题' : '建议', reading(q.text)),
+        q.answer ? identity('答复', reading(q.answer.text)) : answer && submit('答复问题', data =>
           action('answer-question', { ...ref, question_id: q.id, answer: data.get('answer') }),
         field('答复', textarea('answer', '', { maxLength: 1500 }))))),
       ask && details('提出评审问题', submit('提交问题', data =>
@@ -547,30 +549,19 @@ async function openProject(path, installUrl) {
   function decisionControls(draft, version, state) {
     if (!project.permissions.includes('member.manage')) return muted('等待项目负责人或有编辑权限的管理员决策。');
     const ref = { draftId: draft.id, versionId: version.id };
-    const reason = textarea('reason', '', { rows: 2, required: false, maxLength: 1500 });
-    const decide = verdict => async () => {
-      if (verdict !== 'accepted' && !reason.value.trim()) {
-        reason.focus();
-        throw Error('请填写暂缓或不采纳的原因。');
-      }
-      actions.inert = true;
-      try { await action('decide-draft', { ...ref, verdict, reason: reason.value.trim() || undefined }); }
-      finally { actions.inert = false; }
-    };
-    const accept = button('采纳并投入', decide('accepted'), 'primary');
-    accept.dataset.accept = '';
-    accept.disabled = !state.ready;
-    accept.setAttribute('aria-describedby', 'decision-hint');
-    const actions = row(accept, button('暂缓', decide('deferred')), button('不采纳', decide('rejected')));
-    return el('footer', { className: 'decision-actions' },
-      field('决策说明（暂缓或不采纳时必填）', reason),
-      el('div', { id: 'decision-hint', role: 'status' },
-        state.ready ? [
-          muted('采纳后记录本版 PRD 和方案投入。代码合并与生产发布仍需单独授权。'),
-          el('p', { 'data-edit-warning': true, hidden: true }, '改动尚未评审，请先生成新版本或撤销改动。'),
-        ] : row(el('span', {}, state.reason),
-          el('button', { type: 'button', 'data-review-jump': 'checklist' }, '查看待处理项'))),
-      actions);
+    return el('form', { className: 'decision-actions', innerHTML: decisionPanel(state, 'decision-hint'),
+      onsubmit: async event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        if (form.inert || !event.submitter || event.submitter.disabled) return;
+        const verdict = event.submitter.value;
+        const reason = form.elements.namedItem('reason')?.value.trim();
+        form.inert = true;
+        try { await action('decide-draft', { ...ref, verdict, reason }); }
+        catch (error) { show(error.message, true); }
+        finally { form.inert = false; }
+      },
+    });
   }
 
   const updatingDraft = version => project.needs.some(n =>
@@ -611,7 +602,7 @@ async function openProject(path, installUrl) {
       value: item.id, selected: item.id === version.id,
     }, '版本 ' + (index + 1) + ' · ' + date(item.at))));
     const body = Object.entries(sections).filter(([key]) => key !== 'title').map(([key, label]) =>
-      identity(label, version.sections[key] || '无'));
+      identity(label, reading(version.sections[key] || '无')));
     const delivery = project.changes?.find(change => change.versionId === version.id)?.pull;
     const goals = version.context.goals.map(g => identity(g.primary ? '主目标' : '关联目标', g.title + ' · ' + g.standards.map(describe).join(' / ')));
     const provenance = details('规划与代码证据 · ' + (version.context.sha?.slice(0, 8) || '未关联仓库'),
@@ -651,7 +642,8 @@ async function openProject(path, installUrl) {
       block(el('div', { className: 'form-grid' }, field('PRD 草案', picker), field('版本', versions))),
       state ? el('section', {
         className: 'panel decision-card', oninput: event => trackDecisionEdit(event.target),
-        onclick: event => jumpToReview(event.target),
+        onclick: event => handleReviewClick(event.target, () =>
+          api(path + '/suggest-revision', { draftId: draft.id, versionId: version.id })),
       }, header,
       state.stale ? el('p', { className: 'review-alert' }, state.reason)
         : !state.ready && el('div', { innerHTML: reviewChecklist(state, { editable: true, requireDiscussion: true }) }),

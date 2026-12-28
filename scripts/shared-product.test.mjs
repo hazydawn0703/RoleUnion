@@ -40,10 +40,12 @@ test('recommendations and reviews leave the opportunity uncommitted until an exa
   const review = await reviewDraft((task, prompt, data) => {
     assert.equal(task, 'prd-review');
     assert.equal(data.sections.title, report.title);
-    return { summary: '缺少恢复验收', risks: '统计依据待确认', blockers: ['补充验收'], approved: true };
+    return { summary: '缺少恢复验收', risks: '统计依据待确认',
+      blockers: [{problem:'补充验收',recommendation:'验证历史月份快照保持原值',decision:'是否保留历史快照？'}], approved: true };
   }, { sections: { title: report.title }, solutions: scope.solutions, needs: [report.title], evidence: [] });
   assert.equal(review.approved, undefined);
   assert.deepEqual(review.blockers, ['补充验收']);
+  assert.deepEqual(review.recommendations, [{recommendation:'验证历史月份快照保持原值',decision:'是否保留历史快照？'}]);
   await assert.rejects(updateOpportunity(state, [report], board(), {
     operation: 'decide', id: opportunity.id, revision: view().revision, stage: '投入', title: report.title,
     reason: '跳过采纳', revisit: '下月', selected: scope.selected,
@@ -274,4 +276,24 @@ test('one review checklist counts the same unresolved issues as adoption, exclud
   assert.equal(reviewState({blockers:[]},[optional]).ready,true);
   assert.equal(reviewState({blockers:[]},[],true).ready,false);
   assert.equal(reviewState(undefined).label,'待更新');
+});
+
+test('Agent recommendations pair with their own blocker and the decision explanation is contextual', async () => {
+  const {reviewState, reviewChecklist, readingText} = await import('../apps/studio/src/solutionFields.js');
+  const {decisionPanel} = await import('../apps/studio/src/prdActions.js');
+  const review = reviewState({blockers:['可见性','留存'], recommendations:[
+    {recommendation:'先撤回再检查 <链接>',decision:''},
+    {recommendation:'保留快照',decision:'确认期限 & 成本'},
+  ]});
+  const page = reviewChecklist(review, {editable:true});
+  assert.match(page,/可见性[\s\S]*先撤回再检查 &lt;链接&gt;[\s\S]*留存[\s\S]*保留快照/);
+  assert.equal(page.match(/需你决定/g).length,1);
+  assert.match(page,/确认期限 &amp; 成本/);
+  assert.match(page,/data-suggest>生成修订稿/);
+  assert.doesNotMatch(reviewChecklist(review),/data-suggest/);
+  assert.doesNotMatch(decisionPanel(review,'hint'),/textarea|查看待处理项/);
+  const text = readingText('客户侧验收：\n1. 场景：已撤回。\n  预期结果：链接失效。\n2. 统计保留 <script>。');
+  assert.match(text,/<h5>客户侧验收：<\/h5>/);
+  assert.equal(text.match(/<li>/g).length,2);
+  assert.match(text,/链接失效。[^]*&lt;script&gt;/);
 });
