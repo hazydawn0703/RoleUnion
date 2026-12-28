@@ -240,10 +240,11 @@ test('proposal refresh preserves human scope, review failures never invest, and 
   const storage = new FileStorage(directory);
   const owner = {id:'owner'}, project = randomUUID();
   let failReview = true;
+  let matchPeers = true;
   const analysis = {
     classify: async () => ({verdict:'accepted',reason:'Matches strategy',evidence:[]}),
     matchGoals: async ({need,peers}) => ({
-      matches:[],reason:'No goals',peers:peers.map(p=>({needId:p.id,quote:need.quotes[0],peerQuote:p.quotes[0]})),
+      matches:[],reason:'No goals',peers:matchPeers ? peers.map(p=>({needId:p.id,quote:need.quotes[0],peerQuote:p.quotes[0]})) : [],
     }),
     clarify: async messages => {
       const text = messages.at(-1).text;
@@ -271,8 +272,8 @@ test('proposal refresh preserves human scope, review failures never invest, and 
     for(let i=0;i<200 && get().needs.some(n=>n.work?.status==='queued');i++) await delay(5);
     return get();
   };
-  const submit=async text=>{
-    const args=['reporter',project,get().invite];
+  const submit=async (text,reporter='reporter')=>{
+    const args=[reporter,project,get().invite];
     const {id}=await projects.start(...args,randomUUID());
     await projects.message(...args,id,{message:text},randomUUID());
     const {proposalId}=projects.conversation(...args,id);
@@ -326,9 +327,40 @@ test('proposal refresh preserves human scope, review failures never invest, and 
   const defer={...ref(get().drafts.at(-1)),verdict:'deferred'};
   await assert.rejects(action('decide-draft',defer),{status:422});
   await action('decide-draft',{...defer,reason:'Next cycle'});
-  const paused=get().opportunities[0];
+  const deferred=get();
+  failReview=true;
+  const retry=await submit('Another team needs removal','another-reporter');
+  assert.equal(retry.needs.at(-1).work.status,'failed');
+  assert.equal(retry.opportunities[0].stage,'暂缓');
+  assert.equal(retry.drafts.length,deferred.drafts.length);
+  assert.deepEqual(retry.drafts.at(-1).decisions,deferred.drafts.at(-1).decisions);
+  failReview=false;
+  await action('process',{needId:retry.needs.at(-1).id});
+  const reassessed=await wait();
+  assert.equal(reassessed.opportunities[0].stage,'评估');
+  assert.equal(reassessed.drafts.length,deferred.drafts.length+1);
+  const newDraft=reassessed.drafts.at(-1);
+  assert.deepEqual(newDraft.decisions,[]);
+  assert.deepEqual(newDraft.versions[0].context.parts.map(p=>p.problem),['Fourth','Fifth','Another team needs removal']);
+  await action('decide-draft',{...ref(newDraft),verdict:'deferred',reason:'Still waiting'});
+  await action('process',{needId:retry.needs.at(-1).id});
+  const paused=(await wait()).opportunities[0];
   assert.equal(paused.stage,'暂缓');
-  await action('opportunity',{operation:'decide',id:paused.id,revision:paused.revision,title:paused.title,
+  assert.equal(paused.history.filter(e=>e.type==='自动复评').length,1);
+  matchPeers=false;
+  const separate=await submit('A matching need from a third team','third-reporter');
+  const source=separate.opportunities.find(item=>item.id!==paused.id);
+  await action('opportunity',{operation:'move',id:source.id,revision:source.revision,source:separate.needs.at(-1).id,
+    destination:paused.id,reason:'Same use case'});
+  const combined=await wait();
+  assert.equal(combined.opportunities.length,1);
+  assert.equal(combined.opportunities[0].stage,'评估');
+  assert.equal(combined.opportunities[0].history.filter(e=>e.type==='自动复评').length,2);
+  assert.equal(combined.drafts.at(-2).decisions.at(-1).verdict,'withdrawn');
+  assert.equal(combined.drafts.at(-1).versions[0].context.parts.length,4);
+  await action('decide-draft',{...ref(combined.drafts.at(-1)),verdict:'deferred',reason:'Wait for research'});
+  const manual=get().opportunities[0];
+  await action('opportunity',{operation:'decide',id:manual.id,revision:manual.revision,title:manual.title,
     stage:'评估',reason:'Revisit now',revisit:'One week'});
   const reopened=await wait();
   const decline={...ref(reopened.drafts.at(-1)),verdict:'rejected'};

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { requireThat } from './http.js';
+import { archived, opportunityFor } from './portfolio.js';
 
 export const impactLevels = { individual: '个人', team: '单个团队', teams: '多个团队', organization: '整个组织', ecosystem: '跨组织或全部用户' };
 export const frequencyLevels = { rare: '偶发或一次性', monthly: '每月', weekly: '每周', daily: '每天', continuous: '每天多次或持续发生' };
@@ -23,16 +24,18 @@ export function priorityScore(assessment) {
 
 // Original submissions retain their IDs and storage location. All new reports enter needs.
 export const feedbackItems = project => project.bugs?.length ? project.needs.concat(project.bugs) : project.needs;
+export const archivedFeedback = (project, need) => archived(opportunityFor(project, need));
 
 export function implementationStatus(project, need) {
   if (!hasAssessment(need)) return '待评审';
   if (need.implementation) return need.implementation.status;
   const planning = need.decisions?.at(-1);
-  if (planning?.planId !== project.planId) return '待评审';
-  if (planning.verdict === 'rejected') return '已拒绝';
+  const historical = archivedFeedback(project, need);
+  if (!historical && planning?.planId !== project.planId) return '待评审';
+  if (planning?.verdict === 'rejected') return '已拒绝';
   const resolved = project.drafts.findLast(draft => !draft.repair && !draft.supersededBy &&
     draft.versions.at(-1).context.parts.some(item => item.needId === need.id) &&
-    draft.versions.at(-1).context.planId === project.planId);
+    (historical || draft.versions.at(-1).context.planId === project.planId));
   const decision = resolved?.decisions.find(d => d.versionId === resolved.versions.at(-1).id);
   if (decision?.verdict === 'accepted') return '待开发';
   if (decision?.verdict === 'rejected') return '已拒绝';

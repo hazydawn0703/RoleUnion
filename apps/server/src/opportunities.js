@@ -1,22 +1,27 @@
-import { feedbackItems } from './requirements.js';
+import { archivedFeedback, feedbackItems } from './requirements.js';
 import { planningItem } from './feedbackFlow.js';
 import { collect, opportunityFor, portfolio, paused } from './portfolio.js';
 
 export const strategyKey = project => JSON.stringify([project.planId, activeGoals(project).map(g => current(g).id)]);
 export function opportunityBoard(project) {
   const owners = new Map(project.conversations.map(c => [c.id,c.userId]));
+  const items = feedbackItems(project);
+  const reporterById = new Map(items.map(n => [n.id, owners.get(n.conversationId)]));
   const adopted = new Set(project.drafts.flatMap(d => !d.repair && d.decisions.at(-1)?.verdict === 'accepted'
     ? d.versions.at(-1).context.parts.map(p => p.needId) : []));
-  return portfolio(project, feedbackItems(project).filter(n => accepted(project,n)).map(n => {
+  const members = items.filter(n => accepted(project,n) ||
+    (archivedFeedback(project,n) && n.decisions.at(-1)?.verdict === 'accepted'));
+  return portfolio(project, members.map(n => {
     const reply = project.followups.find(f => f.id === n.implementation?.followupId)?.answer;
-    return { id: n.id, title: n.problem, opportunityId: n.opportunityId, user: owners.get(n.conversationId),
-      at: n.submittedAt, link: activeLink(project,n), open: !adopted.has(n.id), quotes: n.quotes, outcome: n.outcome,
+    return { id: n.id, title: n.problem, opportunityId: n.opportunityId,
+      at: n.submittedAt, link: activeLink(project,n), open: !archivedFeedback(project,n) && !adopted.has(n.id),
+      quotes: n.quotes, outcome: n.outcome,
       assessment: n.assessment, criteria: n.acceptanceCriteria, context: n.context,
       decisionId: n.decisions.at(-1).id, analysisId: n.analysis?.id, sha: project.sha,
       impact: ['individual','team','teams','organization','ecosystem'].indexOf(n.assessment?.impact.level)+1,
       frequency: ['rare','monthly','weekly','daily','continuous'].indexOf(n.assessment?.frequency.level)+1,
       result: reply?.result, unresolved: ['仍未解决','部分解决'].includes(reply?.result) ? reply.at : undefined };
-  }), strategyKey(project));
+  }), strategyKey(project), reporterById);
 }
 
 export function sourcesFor(project, need) {
@@ -45,7 +50,7 @@ import { activeGoals, activeLink, current, setLink } from './goals.js';
 import { requireThat } from './http.js';
 
 export function accepted(project, need) {
-  if (!planningItem(need) || need.triageLog?.at(-1)?.close) return false;
+  if (!planningItem(need) || need.triageLog?.at(-1)?.close || archivedFeedback(project,need)) return false;
   const decision = need.decisions.at(-1);
   return decision?.planId === project.planId && decision.verdict === 'accepted';
 }
@@ -95,6 +100,6 @@ export async function matchNeed(project, need, match, queue) {
     if (project.peers[key]) continue;
     project.peers[key] = { id: randomUUID(), needId: need.id, peerId: peer.id, connected: true,
       by: 'model', at: new Date().toISOString(), quote: pair.quote, peerQuote: pair.peerQuote };
-    if (!activeLink(project, peer)?.primary && peer.links.at(-1)?.by === 'model') queue(peer);
+    if (!paused(opportunityFor(project,peer)) && !activeLink(project, peer)?.primary && peer.links.at(-1)?.by === 'model') queue(peer);
   }
 }

@@ -236,7 +236,7 @@ function fakeModel(state) {
     } else if (task === 'draft') {
       assert(data.opportunities.every(o=>o.solutions.length));
       assert(data.parts[0].planning.evidence.length);
-      assert(data.unresolved.length);
+      assert(data.unresolved.length || data.parts.every(part => part.current === '待核实'));
       assert(data.parts.every(part => part.acceptanceCriteria.length));
       for (const part of data.parts.filter(part => part.problem === refundRequest)) {
         assert.deepEqual(part.acceptanceCriteria, [refundCriterion]);
@@ -478,9 +478,9 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       return id;
     }
 
-    async function when(check) {
+    async function when(check, read = get) {
       for (let attempt = 0; attempt < 100; attempt += 1) {
-        const project = await get();
+        const project = await read();
         if (check(project)) return project;
         await delay(20);
       }
@@ -1025,6 +1025,73 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await start();
     cookie = await login('owner');
     await api(path, { cookie, expected: 404 });
+    await t.test('without goals, only a new reporter reopens a deferred PRD and a rejection ends tracking', async () => {
+      const author = await emailLogin('participant@example.org');
+      const { id } = await api('/projects', { cookie, body:{ workspaceId:'owner', name:'Review refunds', goal:repoPolicy }, expected:201 });
+      const path = '/projects/' + id;
+      const read = () => api(path, { cookie });
+      const invite = '/submit/' + id + '/' + (await read()).invite;
+      const decide = (draft, verdict) => api(path + '/decide-draft', { cookie, body:{
+        ...decisionFor(draft), verdict, reason:'Review scope',
+      } });
+      const submit = async (actor, message) => {
+        const { userId } = await api(invite, {cookie:actor});
+        const { id } = await api(invite + '/conversations', {cookie:actor,body:{userId},expected:201});
+        const chat = invite + '/conversations/' + id;
+        await api(chat + '/message', {cookie:actor,body:{message}});
+        const { proposalId } = await api(chat, {cookie:actor});
+        await api(chat + '/confirm', {cookie:actor,body:{proposalId}});
+        return when(p => p.needs.every(n => n.work.status === 'done'), read);
+      };
+      const initial = await submit(author, 'Export refund lines for finance');
+      assert.deepEqual(initial.goals, []);
+      const first = initial.drafts[0];
+      const opportunity = initial.opportunities[0].id;
+      await decide(first, 'deferred');
+      const beforeRepeat = state.calls.length;
+      const repeat = await submit(author, 'I still need refund lines');
+      assert.equal(repeat.opportunities.length, 1);
+      assert.equal(repeat.opportunities[0].stage, '暂缓');
+      assert.equal(repeat.drafts.length, 1);
+      assert(!state.calls.slice(beforeRepeat).some(task => ['opportunity-advice','draft','prd-review'].includes(task)));
+      const renewed = await submit(await emailLogin('visitor@example.org'), 'Please add refund lines');
+      assert.deepEqual(state.calls.slice(-3), ['opportunity-advice','draft','prd-review']);
+      assert.equal(renewed.opportunities.length, 1);
+      assert.equal(renewed.opportunities[0].stage, '评估');
+      assert.equal(renewed.drafts.length, 2);
+      assert.deepEqual(renewed.drafts[0], repeat.drafts[0]);
+      assert.equal(renewed.drafts[0].decisions[0].verdict, 'deferred');
+      const next = renewed.drafts[1];
+      assert.deepEqual(next.decisions, []);
+      assert.equal(next.versions.length, 1);
+      assert.equal(next.versions[0].context.parts.length, 3);
+      assert.deepEqual(next.versions[0].context.opportunityIds, [opportunity]);
+      assert.equal(next.versions[0].stale, false);
+      assert.deepEqual((await mcp(cookie, 'list_engineering_tasks', {project_id:id})).tasks, []);
+      await decide(next, 'rejected');
+      const archived = await read();
+      assert.equal(archived.opportunities[0].stage, '归档');
+      assert.deepEqual(archived.opportunities[0].alerts, []);
+      assert(archived.needs.every(n => n.implementationStatus === '已拒绝'));
+      const beforeRefresh = state.calls.length;
+      await api(path + '/refresh', {cookie,body:{sources:[{type:'inline',title:'Revised plan',text:repoPolicy + ' Retain export formats.'}]}});
+      const refreshed = await read();
+      assert.notEqual(refreshed.planId, archived.planId);
+      assert.deepEqual(refreshed.needs, archived.needs);
+      assert.equal(state.calls.length, beforeRefresh);
+      const independent = await submit(author, 'We need another refund export');
+      assert(!state.calls.slice(beforeRefresh).includes('match-goals'));
+      assert.equal(independent.opportunities.length, 2);
+      const original = independent.opportunities.find(o => o.id === opportunity);
+      assert.deepEqual(original.history, archived.opportunities[0].history);
+      assert.deepEqual(original.alerts, []);
+      assert(!independent.trace.alerts.some(a => a.key === 'op:' + opportunity));
+      assert.equal(independent.drafts.length, 3);
+      assert.equal(independent.drafts[1].decisions.at(-1).verdict, 'rejected');
+      const newVersion = independent.drafts[2].versions[0];
+      assert.deepEqual(newVersion.context.parts.map(p => p.needId), [independent.needs.at(-1).id]);
+      assert.notEqual(newVersion.context.opportunityIds[0], opportunity);
+    });
   } finally {
     if (server?.listening) await new Promise(resolve => server.close(resolve));
     await rm(directory, { recursive: true, force: true });

@@ -9,16 +9,16 @@ import { createModel } from '../apps/server/src/llmAccess.js';
 import { measureAnalysis, measureRepository } from '../apps/server/src/analysisMetrics.js';
 import { engineeringTasks, registerProjectTools } from '../apps/server/src/projectTools.js';
 import { feedbackFlow } from '../apps/server/src/feedbackFlow.js';
-import { collect, portfolio, recommend, invest, reviewDraft, updateOpportunity } from '../apps/server/src/portfolio.js';
+import { collect, portfolio, recommend, invest, reviewDraft, updateOpportunity, decideOpportunity, reopenDeferred } from '../apps/server/src/portfolio.js';
 import { decisionTrace } from '../apps/server/src/trace.js';
 import { projectFields, activeProject, deletionRecord, deletionMatches, reviewDays, nextReview,
   addQuestion, unresolved, registerRelease, releaseUrl } from '../apps/server/src/productRules.js';
 
 test('recommendations and reviews leave the opportunity uncommitted until an exact scope is adopted', async () => {
   const state = {};
-  const report = { id: 'feedback', title: '下架误传内容', user: 'private-reporter', open: true, at: '2026-01-01' };
+  const report = { id: 'feedback', title: '下架误传内容', open: true, at: '2026-01-01' };
   const opportunity = collect(state, report, report.title);
-  const board = () => portfolio(state, [report], 'plan');
+  const board = () => portfolio(state, [report], 'plan', new Map([[report.id, 'private-reporter']]));
   const view = () => board()[0];
   const advice = {
     priority: '中', recommendation: '允许恢复，避免误删', counterEvidence: '暂未核实导出报表', next: '核对历史报表',
@@ -29,7 +29,7 @@ test('recommendations and reviews leave the opportunity uncommitted until an exa
   };
   const sourceRevision = view().revision;
   const scope = await recommend(state, view(), data => {
-    assert(!JSON.stringify(data).includes(report.user));
+    assert(!JSON.stringify(data).includes('private-reporter'));
     return advice;
   });
   assert.deepEqual(scope.solutions.map(s => s.title), ['下架']);
@@ -74,7 +74,7 @@ test('recommendations account for new evidence and cannot bypass a paused opport
   const state = { goals: [{ id: 'goal' }] };
   const report = { id: 'f1', open: true };
   const opportunity = collect(state, report, '导出数据');
-  const board = () => portfolio(state, [report], 'strategy');
+  const board = () => portfolio(state, [report], 'strategy', new Map());
   const recommendForReport = () => recommend(state, board()[0], () => ({
     priority: '高', recommendation: '核实导出范围', counterEvidence: '待核实', next: '跟进',
     solutions: ['下载', '发送'].map(title => ({ title, benefit: '方便', costRisk: '大文件', changes: [report.title] })),
@@ -88,6 +88,81 @@ test('recommendations account for new evidence and cannot bypass a paused opport
   await updateOpportunity(state, [report], board(), { operation: 'decide', id: opportunity.id,
     revision: board()[0].revision, stage: '暂缓', title: report.title, reason: '稍后再做', revisit: '下月' }, 'owner', 'strategy');
   await assert.rejects(recommendForReport(), { status: 409 });
+});
+
+test('only a new reporter after a PRD deferral triggers reassessment and the goal gate still applies', async () => {
+  const state = {};
+  const old = { id: 'old', at: '2025-01-01', open: true };
+  const o = collect(state, old, '导出报告');
+  const rows = [old];
+  const reporters = new Map([[old.id, 'private-owner']]);
+  const board = () => portfolio(state, rows, 'plan', reporters);
+  const view = () => board()[0];
+  const defer = () => decideOpportunity(state, board(), view(), 'deferred', '先看覆盖范围', 'pm', 'plan');
+  defer();
+  const decision = o.history.at(-1);
+  const later = new Date(Date.parse(decision.at) + 1000).toISOString();
+  const add = (id, reporter, at) => {
+    const row = { id, at, open: true };
+    reporters.set(id, reporter);
+    rows.push(row);
+    assert.equal(collect(state, row, o.title, [old]), o);
+  };
+  add('past', 'private-other', decision.at);
+  add('again', 'private-owner', later);
+  add('unknown', undefined, later);
+  rows.shift(); // The original report is no longer visible under the current plan.
+  assert.equal(reopenDeferred(state, view()), false);
+  assert.deepEqual(view().alerts, []);
+  assert.deepEqual(decisionTrace({goals:[], needs:[], opportunities:board(), prds:[]}).alerts, []);
+  state.goals = [{ id: 'g' }];
+  add('new', 'private-new', later);
+  assert.equal(view().revisitDue, true);
+  assert.equal(reopenDeferred(state, view()), false);
+  for (const row of rows) row.link = { primary:'g' };
+  const ready = view();
+  assert(!JSON.stringify(ready).includes('private-'));
+  assert.equal(reopenDeferred(state, ready), true);
+  assert.equal(reopenDeferred(state, ready), false);
+  assert.equal(view().stage, '评估');
+  assert.equal(o.history.at(-1).type, '自动复评');
+  assert.equal(o.history.findLast(e => e.type === '决策'), decision);
+  assert.throws(() => decideOpportunity(state, board(), ready, 'rejected', '过期', 'pm', 'plan'), {status:409});
+  defer();
+  assert.equal(reopenDeferred(state, view()), false);
+  await updateOpportunity(state, rows, board(), { operation:'decide', id:o.id, revision:view().revision,
+    stage:'暂缓', title:o.title, reason:'手动暂缓', revisit:'下季度' }, 'pm', 'plan');
+  add('manual', 'another', later);
+  rows.at(-1).link = { primary:'g' };
+  assert.equal(reopenDeferred(state, view()), false);
+});
+
+test('archived opportunities keep evidence without reminders, matching or feedback transfers', async () => {
+  const state = {};
+  const rows = Array.from({length:3}, () => ({id:crypto.randomUUID(), open:true, at:new Date().toISOString()}));
+  const [first, ...others] = rows;
+  const o = collect(state, first, '导出报告');
+  for (const row of others) collect(state, row, o.title, [first]);
+  const board = () => portfolio(state, rows, 'plan', new Map());
+  decideOpportunity(state, board(), board()[0], 'rejected', '不符合定位', 'pm', 'plan');
+  const [closed] = board();
+  assert.equal(closed.stage, '归档');
+  assert.equal(closed.members.length, 3);
+  assert.deepEqual(closed.pending, []);
+  assert.deepEqual(closed.alerts, []);
+  assert.equal(closed.history.at(-1).reason, '不符合定位');
+  assert.equal(reopenDeferred(state, closed), false);
+  const next = { id:crypto.randomUUID(), open:true, at:new Date().toISOString() };
+  const independent = collect(state, next, o.title, rows);
+  rows.push(next);
+  assert.notEqual(independent.id, o.id);
+  assert.equal(independent.ambiguous, false);
+  const move = (source, destination) => updateOpportunity(state, rows, board(), {operation:'move',
+    id:source.opportunityId, revision:board().find(v=>v.id === source.opportunityId).revision,
+    source:source.id, destination, reason:'调整归属'}, 'pm', 'plan');
+  await assert.rejects(move(next, o.id), { status:409 });
+  await assert.rejects(move(first, independent.id), { status:409 });
+  assert.equal(collect(state, {}, o.title, rows), independent);
 });
 
 test('both tiers are required and a failed or unknown task never switches endpoint', async () => {
@@ -280,7 +355,7 @@ test('one review checklist counts the same unresolved issues as adoption, exclud
 
 test('Agent recommendations pair with their own blocker and the decision explanation is contextual', async () => {
   const {reviewState, reviewChecklist, readingText} = await import('../apps/studio/src/solutionFields.js');
-  const {decisionPanel} = await import('../apps/studio/src/prdActions.js');
+  const {decisionPanel, opportunityStage} = await import('../apps/studio/src/prdActions.js');
   const review = reviewState({blockers:['可见性','留存'], recommendations:[
     {recommendation:'先撤回再检查 <链接>',decision:''},
     {recommendation:'保留快照',decision:'确认期限 & 成本'},
@@ -291,7 +366,13 @@ test('Agent recommendations pair with their own blocker and the decision explana
   assert.match(page,/确认期限 &amp; 成本/);
   assert.match(page,/data-suggest>生成修订稿/);
   assert.doesNotMatch(reviewChecklist(review),/data-suggest/);
-  assert.doesNotMatch(decisionPanel(review,'hint'),/textarea|查看待处理项/);
+  const panel = decisionPanel(review,'hint');
+  assert.doesNotMatch(panel,/textarea|查看待处理项/);
+  assert.match(panel,/暂缓观察.*不采纳并归档/);
+  const paused = { stage:'暂缓', history:[{type:'决策',verdict:'deferred'}] };
+  assert.match(opportunityStage(paused).note,/独立反馈人.*自动复评.*不会自动采纳/);
+  assert.match(opportunityStage({...paused,revisitDue:true,canInvest:false}).note,/统一主目标/);
+  assert.match(opportunityStage({stage:'归档'}).note,/停止自动跟进.*独立评估/);
   const text = readingText('客户侧验收：\n1. 场景：已撤回。\n  预期结果：链接失效。\n2. 统计保留 <script>。');
   assert.match(text,/<h5>客户侧验收：<\/h5>/);
   assert.equal(text.match(/<li>/g).length,2);

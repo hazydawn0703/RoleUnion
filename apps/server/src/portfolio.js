@@ -53,10 +53,11 @@ export async function suggestRevision(model, { sections, solutions, needs, evide
 }
 
 export const opportunityFor = (state, item) => state.opportunities?.find(o => o.id === item?.opportunityId);
-export const paused = o => ['暂缓','观察','归档','已解决'].includes(o?.stage);
+export const archived = o => ['归档','已解决'].includes(o?.stage);
+export const paused = o => archived(o) || ['暂缓','观察'].includes(o?.stage);
 export function collect(state, item, title, peers = []) {
   if (item.opportunityId) return opportunityFor(state, item);
-  const targets = new Set(peers.map(p => opportunityFor(state, p)).filter(Boolean));
+  const targets = new Set(peers.map(p => opportunityFor(state, p)).filter(o => o && !archived(o)));
   const [only] = targets;
   const at = new Date().toISOString();
   const opportunity = targets.size === 1 ? only : {
@@ -75,8 +76,26 @@ export function investmentFor(opportunity, strategy, primary) {
       decision.primary === (primary ?? null)) return decision;
 }
 
-// User identifiers are only used for the aggregate. No personal identifiers enter model inputs.
-export function portfolio(state, rows, strategy) {
+// Compare reporters locally. Keep identifiers out of decisions, views and model inputs.
+function newReporter(reporterById, pending, decision) {
+  const previous = new Set(decision.sources.map(id => reporterById.get(id)));
+  return pending.some(m => {
+    const reporter = reporterById.get(m.id);
+    return reporter && !previous.has(reporter) && Date.parse(m.at) > Date.parse(decision.at);
+  });
+}
+
+export function reopenDeferred(state, view) {
+  if (!view?.revisitDue || !view.canInvest) return false;
+  const opportunity = state.opportunities.find(o => o.id === view.id);
+  if (opportunity?.stage !== '暂缓') return false;
+  opportunity.stage = '评估';
+  opportunity.history.push({ type: '自动复评', at: new Date().toISOString(), by: 'AI',
+    reason: '暂缓后有新的反馈人提出同类需求，重新评估需求和方案。' });
+  return true;
+}
+
+export function portfolio(state, rows, strategy, reporterById) {
   const groups = new Map();
   for (const row of rows) {
     if (!row.opportunityId) continue;
@@ -88,28 +107,32 @@ export function portfolio(state, rows, strategy) {
   return (state.opportunities ?? []).flatMap(o => {
     const members = groups.get(o.id);
     if (!members?.length) return [];
-    const users = new Set(members.map(m => m.user).filter(Boolean));
+    const users = new Set(members.map(m => reporterById.get(m.id)).filter(Boolean));
     const recent = members.filter(m => now - Date.parse(m.at) < month).length;
     const previous = members.filter(m => now - Date.parse(m.at) >= month && now - Date.parse(m.at) < 2 * month).length;
-    const pending = members.filter(m => m.open);
+    const closed = archived(o);
+    const pending = closed ? [] : members.filter(m => m.open);
     const links = (pending.length ? pending : members).map(m => m.link);
     const primary = links[0]?.primary && links.every(l => l?.primary === links[0].primary) ? links[0].primary : null;
     const related = [...new Set(links.flatMap(l => l?.related ?? []))].filter(id => id !== primary);
-    const evidence = members.map(({ user, ...row }) => row);
-    const evidenceKey = createHash('sha256').update(JSON.stringify([strategy, evidence])).digest('hex');
+    const evidenceKey = createHash('sha256').update(JSON.stringify([strategy, members])).digest('hex');
     const revision = createHash('sha256').update(JSON.stringify([evidenceKey, o.history.length])).digest('hex');
     const last = o.history.findLast(e => e.type === '决策');
-    const canInvest = !state.goals?.length || Boolean(primary);
+    const canInvest = !closed && (!state.goals?.length || Boolean(primary));
+    const watching = o.stage === '暂缓' && last?.verdict === 'deferred';
+    const revisitDue = watching && newReporter(reporterById, pending, last);
     const alerts = [];
-    if (o.ambiguous) alerts.push('存在多个相似机会，请核对归属');
-    if (recent >= 3 && recent >= 2 * previous) alerts.push('近 30 天反馈增长');
-    if (last && members.some(m => m.at > last.at)) alerts.push('决策后有新证据');
-    if (last && last.strategy !== strategy) alerts.push('战略或目标已调整');
-    if (members.some(m => m.unresolved && (!last || m.unresolved > last.at))) alerts.push('上线后仍有未解决反馈');
-    if (!primary && users.size >= 3 && links.length) alerts.push('多位用户反馈，建议核对目标覆盖');
+    if (!closed && (!watching || revisitDue)) {
+      if (o.ambiguous) alerts.push('存在多个相似机会，请核对归属');
+      if (recent >= 3 && recent >= 2 * previous) alerts.push('近 30 天反馈增长');
+      if (last && members.some(m => m.at > last.at)) alerts.push('决策后有新证据');
+      if (last && last.strategy !== strategy) alerts.push('战略或目标已调整');
+      if (members.some(m => m.unresolved && (!last || m.unresolved > last.at))) alerts.push('上线后仍有未解决反馈');
+      if (!primary && users.size >= 3 && links.length) alerts.push('多位用户反馈，建议核对目标覆盖');
+    }
     const severity = Math.max(...members.map(m => m.impact ?? 0));
     const frequency = Math.max(...members.map(m => m.frequency ?? 0));
-    return [{ ...o, revision, evidenceKey, primary, related, canInvest, members: evidence, users: users.size,
+    return [{ ...o, revision, evidenceKey, primary, related, canInvest, revisitDue, members, users: users.size,
       recent, previous, severity, frequency, alerts, pending: pending.map(m => m.id) }];
   }).sort((a,b) => b.alerts.length - a.alerts.length || b.severity - a.severity ||
     b.frequency - a.frequency || b.users - a.users || b.recent - a.recent);
@@ -157,20 +180,40 @@ export function invest(state, view, revision, selected, by, strategy, reason) {
   return decision;
 }
 
-export async function updateOpportunity(state, items, board, input, by, strategy, advise) {
+function currentView(board, input) {
   const view = board.find(o => o.id === input.id);
   requireThat(view && view.revision === input.revision, 409, '机会或证据已更新，请刷新后重新确认。');
+  return view;
+}
+
+function recordDecision(opportunity, view, decision, by, strategy) {
+  opportunity.title = decision.title;
+  opportunity.stage = decision.stage;
+  opportunity.ambiguous = false;
+  opportunity.history.push({ at: new Date().toISOString(), by, ...decision, type: '决策', strategy, primary: view.primary,
+    sources: view.members.map(m => m.id), users: view.users, recent: view.recent });
+}
+
+export function decideOpportunity(state, board, ref, verdict, reason, by, strategy) {
+  const view = currentView(board, ref);
+  const opportunity = state.opportunities.find(o => o.id === view.id);
+  const defer = verdict === 'deferred';
+  requireThat(defer || verdict === 'rejected', 422, '请核对产品决策。');
+  recordDecision(opportunity, view, {
+    title: view.title, verdict, stage: defer ? '暂缓' : '归档', reason: note.parse(reason),
+    revisit: defer ? '新增一位反馈人提出同类需求后自动复评。' : '停止跟进，后续相似反馈独立评估。',
+  }, by, strategy);
+}
+
+export async function updateOpportunity(state, items, board, input, by, strategy, advise) {
+  const view = currentView(board, input);
   const opportunity = state.opportunities.find(o => o.id === view.id);
   const event = { at: new Date().toISOString(), by };
   const parsed = command.safeParse(input);
   requireThat(parsed.success, 422, '请填写完整的决策、依据与复评条件。');
   const d = parsed.data;
   if (d.operation === 'decide') {
-    opportunity.title = d.title;
-    opportunity.stage = d.stage;
-    opportunity.ambiguous = false;
-    opportunity.history.push({ ...event, ...d, type: '决策', strategy, primary: view.primary,
-      sources: view.members.map(m => m.id), users: view.users, recent: view.recent });
+    recordDecision(opportunity, view, d, by, strategy);
   } else if (d.operation === 'propose' || d.operation === 'reuse') {
     let item;
     if (d.operation === 'reuse') {
@@ -185,7 +228,7 @@ export async function updateOpportunity(state, items, board, input, by, strategy
     const source = items.find(i => i.id === d.source);
     requireThat(source && view.pending.includes(d.source), 409, '只能调整待处理的反馈。');
     const target = state.opportunities.find(o => o.id === d.destination);
-    requireThat(d.destination ? target && target !== opportunity && board.some(o => o.id === target.id)
+    requireThat(d.destination ? target && !archived(target) && target !== opportunity && board.some(o => o.id === target.id)
       : view.members.length > 1, 409, '请核对目标机会。');
     const move = { ...event, type: '调整归属', source: source.id, from: view.id, reason: d.reason };
     if (target) source.opportunityId = target.id;

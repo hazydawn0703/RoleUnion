@@ -1,14 +1,14 @@
 import { feedbackControls, feedbackFilters, feedbackInput, filterView, quickViews } from './feedbackControls.js';
 import { mountTrace } from './tracePanel.js';
 import { decisionBrief, readingText, reviewChecklist, reviewState, solutionSummary, trackDecisionEdit } from './solutionFields.js';
-import { decisionPanel, handleReviewClick } from './prdActions.js';
+import { decisionPanel, handleReviewClick, productResults } from './prdActions.js';
 import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
 
 import { invitation, settings } from './workspaceSettings.js';
 import { goalBoard, opportunityBoard, describe, prepareDraft } from './goals.js';
 
 const fit = { accepted: '符合规划', rejected: '已拒绝', review: '待产品经理裁定' };
-const prdStatus = { accepted: '已采纳', rejected: '未采纳', returned: '已退回', deferred: '已暂缓', withdrawn: '来源已移除' };
+const repairStatus = { accepted: '已采纳', rejected: '未采纳', returned: '已退回' };
 const implementationStatuses = ['待评审', '待开发', '已拒绝', '已上线'];
 const sections = {
   title: '标题', problem: '用户问题', userScenarios: '适用场景', currentBehavior: '当前行为',
@@ -569,7 +569,7 @@ async function openProject(path, installUrl) {
 
   function draftStatus(draft, version) {
     const decision = draft.decisions.find(item => item.versionId === version.id);
-    if (decision) return prdStatus[decision.verdict];
+    if (decision) return (draft.repair ? repairStatus : productResults)[decision.verdict];
     if (draft.supersededBy) return '已合并';
     if (version !== draft.versions.at(-1)) return '历史版本';
     if (draft.repair) return '待评审';

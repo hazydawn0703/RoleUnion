@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { requireThat } from './http.js';
+import { archived } from './portfolio.js';
 
 const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const week = 7 * 86400000;
@@ -122,6 +123,7 @@ export function decisionTrace({ goals, needs, opportunities, prds, actions = [] 
     const refs = goalRefs([o.primary,...o.related]);
     const events = o.history.map(e=>event(e.at, text(e.type,e.stage),text(label(e),changes(e.solutions))));
     add(key,'产品机会',o.title,o.stage, text(o.alerts, last?.reason),refs,events,o.at);
+    if (archived(o) || (o.stage === '暂缓' && last?.verdict === 'deferred' && !o.revisitDue)) continue;
     if (o.recent >= 3 && o.recent >= 2 * o.previous && (!last || o.members.some(m=>m.at>last.at)))
       alert(key,'反馈增长，待评估','近 30 天 ' + o.recent + ' 条，前 30 天 ' + o.previous + ' 条',o.members.map(m=>m.id));
   }

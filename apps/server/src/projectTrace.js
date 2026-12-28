@@ -1,8 +1,7 @@
-import { feedbackItems } from './requirements.js';
+import { archivedFeedback, feedbackItems, requirementView } from './requirements.js';
 import { flowFor } from './repairs.js';
 import { flowEvents } from './feedbackFlow.js';
 import { decisionTrace } from './trace.js';
-import { requirementView } from './requirements.js';
 import { activeLink, reviewData } from './goals.js';
 import { opportunityBoard } from './opportunities.js';
 
@@ -36,7 +35,7 @@ export function projectTrace(project, full) {
     const link = activeLink(project,n);
     return { ...common, flow,bug:flow.kind==='bug',status:flow.stage ?? common.status, detail:summary(n.context,n.outcome,n.quotes,n.acceptanceCriteria,view.priorityScore!=null ? '优先级 '+view.priorityScore+'/100' : ''), at:n.submittedAt, opportunity:n.opportunityId,
       goals:link && [link.primary,...link.related], score:view.priorityScore,
-      open:!['已拒绝','已上线'].includes(view.implementationStatus),
+      open:!archivedFeedback(project,n) && !['已拒绝','已上线'].includes(view.implementationStatus),
       events:[...flowEvents(flow),...(n.decisions ?? []).map(d=>({at:d.at,title:'规划判断',detail:d.reason})),
         ...(n.links ?? []).map(l=>({at:l.at,title:'目标关联',detail:l.reason})),
         ...(n.implementationHistory ?? []).map(i=>({at:i.at,title:i.status,detail:i.reason,url:i.release}))],
