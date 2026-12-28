@@ -54,6 +54,7 @@ const assets = {
   '/studioPlatform.js': ['text/javascript', new URL('src/studioPlatform.js', studio)],
   '/ui.js': ['text/javascript', new URL('src/ui.js', studio)],
   '/styles.css': ['text/css', new URL('styles.css', studio)],
+  '/review.css': ['text/css', new URL('review.css', studio)],
 };
 
 export function createRoleUnionServer({ origin, github, gitlab, model, storage, sessionSecret, sendResetCode, providers = {}, deployKeys = createDeployKeys(storage.baseDir) }) {
