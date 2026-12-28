@@ -223,7 +223,16 @@ function fakeModel(state) {
     } else if (task === 'prd-review') {
       assert(data.solutions.length && data.needs.length);
       assert(!JSON.stringify(data).includes('gross_total'));
-      output = {summary:'Covers the reported scenarios',risks:'Check permissions',blockers:[]};
+      output = {summary:'Covers the reported scenarios',risks:'Check permissions',blockers:state.reviewIssues ?? []};
+    } else if (task === 'review-revision') {
+      assert.deepEqual(Object.keys(data).sort(), ['blockers','evidence','needs','recommendations','sections','solutions']);
+      assert(data.solutions.length && data.needs.length && data.evidence.current.length);
+      assert(!JSON.stringify(data).includes('gross_total'));
+      assert.deepEqual(data.blockers, ['Missing fee details', 'Unclear export scope']);
+      assert.equal(data.recommendations[0].decision, '');
+      assert.equal(data.recommendations[1].decision, 'Finance only or all teams?');
+      output = { recommendations: data.recommendations, approved: true,
+        sections: { ...data.sections, scope: 'Show fees for finance', acceptance: 'Unconfirmed replacement' } };
     } else if (task === 'draft') {
       assert(data.opportunities.every(o=>o.solutions.length));
       assert(data.parts[0].planning.evidence.length);
@@ -506,6 +515,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const extracted = await when(p => p.candidates.length && p.needs[0].work.status === 'done');
     assert(extracted.drafts[0].versions.at(-1).stale);
     await act('prepare-draft',{opportunities:[scopeFor(extracted.opportunities[0])]},409);
+    await act('suggest-revision',decisionFor(extracted.drafts[0]),409);
     await act('decide-draft',{...decisionFor(pool.drafts[0]),verdict:'accepted'},409);
     await link('auto');
     await when(p => p.needs[0].link?.primary && p.needs[0].work.status === 'done');
@@ -689,16 +699,43 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const selection = async suffix => ({opportunities: await Promise.all([one,two].map(async o =>
       scopeFor(await latest(o.id),[manual.id+':'+suffix])))});
     await memberAction(viewer,'prepare-draft',await selection(1),403);
+    state.reviewIssues = [
+      { problem:'Missing fee details', recommendation:'List fees separately for auditing.', decision:'' },
+      { problem:'Unclear export scope', recommendation:'Limit exports to finance.', decision:'Finance only or all teams?' },
+    ];
     const draft = await memberAction(editor,'prepare-draft',await selection(1));
     const joined = await get();
     assert.equal(joined.drafts.filter(d=>d.supersededBy===draft.id).length,2);
     await act('decide-draft',{...decisionFor(joined.drafts[0]),verdict:'accepted'},409);
-    const edited = await act('edit-draft', { draftId: draft.id, versionId: draft.versionId,
-      sections: { ...draftSections, scope: 'Refund lines only', acceptance:'Unconfirmed edit' } });
+    const proposal = joined.drafts.find(d => d.id === draft.id);
+    const original = proposal.versions.at(-1);
+    assert.deepEqual(original.review.blockers, state.reviewIssues.map(i => i.problem));
+    assert.deepEqual(original.review.recommendations, state.reviewIssues.map(({recommendation,decision}) => ({recommendation,decision})));
+    delete state.reviewIssues;
+    const targetDraft = decisionFor(proposal);
+    await memberAction(viewer,'suggest-revision',targetDraft,403);
+    await act('suggest-revision',decisionFor(joined.drafts[0]),409);
+    const teamIssue = await act('ask-question', { ...targetDraft, question:'Include fees?', section:'general', kind:'blocking' });
+    await act('suggest-revision',targetDraft,409);
+    assert(!state.calls.includes('review-revision'));
+    await act('answer-question',{...targetDraft,question_id:teamIssue.id,answer:'Show them separately.'});
+    const beforeSuggestion = await get();
+    const suggestion = await memberAction(editor,'suggest-revision',targetDraft);
+    assert.equal(state.calls.at(-1),'review-revision');
+    assert.deepEqual(suggestion, { recommendations:original.review.recommendations, sections:{...original.sections,scope:'Show fees for finance'} });
+    const afterSuggestion = await get();
+    assert.equal(afterSuggestion.revision,beforeSuggestion.revision);
+    assert.deepEqual(afterSuggestion.drafts,beforeSuggestion.drafts);
+    await act('decide-draft',{...targetDraft,verdict:'accepted'},409);
+    const edited = await act('edit-draft', { ...targetDraft, sections: { ...suggestion.sections, acceptance:'Unconfirmed edit' } });
     assert.equal(state.calls.at(-1),'prd-review');
+    await act('suggest-revision',targetDraft,409);
+    await act('suggest-revision',{draftId:draft.id,versionId:edited.versionId},409);
     const regenerated = await act('prepare-draft',await selection(0));
     const versions = (await get()).drafts.find(item => item.id === draft.id).versions;
     assert.equal(versions.length,3);
+    assert.equal(versions[1].sections.scope,suggestion.sections.scope);
+    assert.deepEqual(versions[1].review.recommendations,[]);
     for (const version of versions) {
       assert(version.sections.acceptance.includes(refundCriterion.scenario));
       assert(version.sections.acceptance.includes(refundCriterion.expectedResult));
@@ -714,6 +751,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await act('decide-draft', { ...review, verdict: 'accepted', reason: 'Ready.' }, 409);
     await act('answer-question', { ...review, question_id: issue.id, answer: 'Yes.' });
     await act('decide-draft', { ...review, verdict: 'accepted', reason: 'Ready.' });
+    await act('suggest-revision',review,409);
     const invested = await get();
     for (const o of invested.opportunities) {
       assert.equal(o.stage,'投入');
@@ -903,6 +941,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert((await get()).trace.alerts.some(a=>a.key==='need:'+bug.id && a.title.includes('紧急')));
     const repair = await act('repair',repairInput);
     const refRepair = {draftId:repair.id,versionId:repair.versionId};
+    await act('suggest-revision',refRepair,409);
     await act('repair',repairInput,409);
     await act('record-release',{...refRepair,url:'https://example.org/fix'},409);
     await act('decide-draft',{...refRepair,verdict:'accepted',reason:'Reproduced'});

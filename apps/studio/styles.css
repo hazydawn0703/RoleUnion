@@ -201,7 +201,8 @@ summary { cursor: pointer; font-weight: 610; color: var(--accent); }
 .prd-document .kv > span { color: var(--accent); font-size: 1rem; font-weight: 650; }
 .decision-actions { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 18px; }
 #decision-hint { color: #8c500b; font-size: 14px; }
-#decision-hint [data-review-jump] { padding: 4px 8px; color: var(--accent); }
+.decision-actions h4 { margin: 0; }
+.decision-actions small { color: var(--muted); }
 .decision-actions [data-accept]:disabled:not([aria-busy]) { cursor: not-allowed; background: #e8edf0; border-color: #dde4e8; color: #566470; opacity: 1; }
 
 .trace-tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:12px 0; }

@@ -26,6 +26,14 @@ export function freshDraft(project, version, board) {
     }));
 }
 
+export function requireCurrentEvidence(project, version) {
+  const board = opportunityBoard(project);
+  requireThat(freshDraft(project, version, board), 409, '目标、方案、代码或反馈已变化，请重新生成。');
+  requireThat(!feedbackItems(project).some(n => n.work?.status === 'queued' &&
+    version.context.opportunityIds.includes(n.opportunityId)), 409, '正在核对最新反馈，请处理完成后重试。');
+  return board;
+}
+
 export function withdrawEmptyDrafts(project, opportunityId, by) {
   const board = opportunityBoard(project);
   for (const draft of project.drafts.filter(pendingProduct)) {
@@ -83,8 +91,18 @@ function reviewInput(context, sections) {
   };
 }
 
+function revisedSections(version, input) {
+  return draftSections.parse({ ...input, acceptance: version.sections.acceptance });
+}
+
+export async function suggestDraftRevision(version, suggest) {
+  const { blockers, recommendations } = version.review;
+  const result = await suggest({ ...reviewInput(version.context, version.sections), blockers, recommendations });
+  return { recommendations: result.recommendations, sections: revisedSections(version, result.sections) };
+}
+
 export async function reviseDraft(version, input, by, review) {
-  const sections = draftSections.parse({ ...input, acceptance: version.sections.acceptance });
+  const sections = revisedSections(version, input);
   const result = await review(reviewInput(version.context, sections));
   return { ...version, by, edited: true, id: randomUUID(), at: new Date().toISOString(), sections, review: result };
 }
@@ -153,8 +171,6 @@ export async function decideProduct(project, board, version, body, by) {
   }).parse(body);
   requireThat(verdict === 'accepted' || reason, 422, '请填写暂缓或不采纳的原因。');
   const rationale = reason || '采纳本版 PRD 及所选方案。';
-  requireThat(!feedbackItems(project).some(n => n.work?.status === 'queued' &&
-    version.context.opportunityIds.includes(n.opportunityId)), 409, '正在核对最新反馈，请处理完成后重试。');
   if (verdict === 'accepted') requireThat(!version.review.blockers.length, 409, '请先解决 AI 评审中的阻塞问题并重新评审。');
   for (const scope of version.context.opportunities) {
     const view = board.find(o => o.id === scope.id);

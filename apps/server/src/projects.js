@@ -10,7 +10,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { measureAnalysis, measureRepository } from './analysisMetrics.js';
 import { inventoryScope } from './repositoryInventory.js';
-import { pendingProduct, freshDraft, prepareDraft, reviseDraft, decideProduct, withdrawEmptyDrafts } from './proposalDraft.js';
+import { pendingProduct, freshDraft, requireCurrentEvidence, prepareDraft, suggestDraftRevision, reviseDraft,
+  decideProduct, withdrawEmptyDrafts } from './proposalDraft.js';
 import { collectCode, complaint } from './analysis.js';
 import { feedbackItems, requirementView, implementationStatuses, hasAssessment, requireAssessment, assessmentSchema } from './requirements.js';
 import { HttpError, requireThat } from './http.js';
@@ -46,6 +47,27 @@ function find(items, id, message = '找不到这条记录。') {
   const item = items.find(item => item.id === id);
   requireThat(item, 404, message);
   return item;
+}
+
+function currentDraft(project, body) {
+  const { draftId, versionId } = z.object({ draftId: id, versionId: id }).parse(body);
+  const draft = find(project.drafts, draftId);
+  const version = draft.versions.at(-1);
+  for (const item of version.context.parts) {
+    requireAssessment(item);
+    requireAssessment(find(feedbackItems(project), item.needId));
+  }
+  requireThat(!draft.supersededBy && version.id === versionId && !draft.decisions.some(item => item.versionId === versionId),
+    409, '该版本已被编辑或评审。');
+  return { draft, version };
+}
+
+function editableDraft(project, body) {
+  const { draft, version } = currentDraft(project, body);
+  requireThat(!draft.repair, 409, '请退回后重新确认修复范围。');
+  requireCurrentEvidence(project, version);
+  requireThat(!draft.questions?.some(unresolved), 409, '请先处理阻塞问题和待确认修订。');
+  return { draft, version };
 }
 
 function decisionFor(project, need) {
@@ -597,6 +619,14 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         requireThat(load().revision === project.revision,409,'项目记录已变化。');
         return { suggestions };
       }
+      if (command === 'suggest-revision') {
+        const project = load();
+        const { version } = editableDraft(project, body);
+        requireThat(version.review.blockers.length, 409, '当前版本没有需要修订的 AI 评审问题。');
+        const suggestion = await callModel(() => suggestDraftRevision(version, analysis.suggestRevision));
+        requireThat(load().revision === project.revision, 409, '项目已更新，请刷新后重新获取建议。');
+        return suggestion;
+      }
       const disconnect = command === 'disconnect-repository';
       const proposesPull = ['takeover', 'start-change'].includes(command);
       if (proposesPull) {
@@ -886,15 +916,16 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
             }
             case 'prepare-draft':
               return prepareDraft(project, body.opportunities, user.id, draftTools(project));
+            case 'edit-draft': {
+              const { draft, version } = editableDraft(project, body);
+              const next = await reviseDraft(version, body.sections, user.id, review);
+              draft.versions.push(next);
+              return { id: draft.id, versionId: next.id };
+            }
             case 'ask-question':
             case 'answer-question':
-            case 'edit-draft':
             case 'decide-draft': {
-              const input = z.object({ draftId: id, versionId: id }).parse(body);
-              const draft = find(project.drafts, input.draftId);
-              const version = draft.versions.at(-1);
-              for (const item of version.context.parts) { requireAssessment(item); requireAssessment(find(feedbackItems(project), item.needId)); }
-              requireThat(!draft.supersededBy && version.id === input.versionId && !draft.decisions.some(item => item.versionId === version.id), 409, '该版本已被编辑或评审。');
+              const { draft, version } = currentDraft(project, body);
               if (command === 'ask-question') {
                 const question = z.object(questionFields).parse(body);
                 return { id: addQuestion(draft, { ...question, revision: version.id }, user.id, now()).id };
@@ -909,22 +940,15 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               let decision;
               if (draft.repair) {
                 requireThat(!draft.questions?.some(unresolved),409,'请先处理阻塞问题和待确认修订。');
-                requireThat(command!=='edit-draft',409,'请退回后重新确认修复范围。');
                 if (body.verdict==='accepted') requireThat(version.context.parts.every(p=>{
                   const item=find(feedbackItems(project),p.needId);
                   return kindOf(item)==='bug' && flowFor(project,item).repairId===draft.id;
                 }),409,'修复来源已变化。');
                 decision = z.object({ verdict: z.enum(['accepted', 'returned', 'rejected']), reason: multiline }).parse(body);
               } else {
-                const board = opportunityBoard(project);
-                requireThat(freshDraft(project,version,board),409,'目标、方案、代码或反馈已变化，请重新生成。');
-                if (command === 'edit-draft' || body.verdict === 'accepted') {
+                const board = requireCurrentEvidence(project, version);
+                if (body.verdict === 'accepted') {
                   requireThat(!draft.questions?.some(unresolved),409,'请先处理阻塞问题和待确认修订。');
-                }
-                if (command === 'edit-draft') {
-                  const next = await reviseDraft(version,body.sections,user.id,review);
-                  draft.versions.push(next);
-                  return { id: draft.id, versionId: next.id };
                 }
                 decision = await decideProduct(project,board,version,body,user.id);
               }
