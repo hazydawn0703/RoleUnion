@@ -32,7 +32,7 @@ export function activeLink(project, need) {
 }
 
 export function canAnalyze(project, need) {
-  if (!project.goals.length && project.opportunities.some(o => o.id === need.opportunityId && o.stage === '投入')) return true;
+  if (!project.goals.length) return true;
   const link = activeLink(project, need);
   return Boolean(link?.primary || link?.mode === 'extract');
 }

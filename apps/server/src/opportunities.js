@@ -5,10 +5,14 @@ import { collect, opportunityFor, portfolio, paused } from './portfolio.js';
 export const strategyKey = project => JSON.stringify([project.planId, activeGoals(project).map(g => current(g).id)]);
 export function opportunityBoard(project) {
   const owners = new Map(project.conversations.map(c => [c.id,c.userId]));
+  const adopted = new Set(project.drafts.flatMap(d => !d.repair && d.decisions.at(-1)?.verdict === 'accepted'
+    ? d.versions.at(-1).context.parts.map(p => p.needId) : []));
   return portfolio(project, feedbackItems(project).filter(n => accepted(project,n)).map(n => {
     const reply = project.followups.find(f => f.id === n.implementation?.followupId)?.answer;
     return { id: n.id, title: n.problem, opportunityId: n.opportunityId, user: owners.get(n.conversationId),
-      at: n.submittedAt, link: activeLink(project,n), open: true, quotes: n.quotes, outcome: n.outcome,
+      at: n.submittedAt, link: activeLink(project,n), open: !adopted.has(n.id), quotes: n.quotes, outcome: n.outcome,
+      assessment: n.assessment, criteria: n.acceptanceCriteria, context: n.context,
+      decisionId: n.decisions.at(-1).id, analysisId: n.analysis?.id, sha: project.sha,
       impact: ['individual','team','teams','organization','ecosystem'].indexOf(n.assessment?.impact.level)+1,
       frequency: ['rare','monthly','weekly','daily','continuous'].indexOf(n.assessment?.frequency.level)+1,
       result: reply?.result, unresolved: ['仍未解决','部分解决'].includes(reply?.result) ? reply.at : undefined };
@@ -23,7 +27,7 @@ export function sourcesFor(project, need) {
 export function gather(project, need) {
   const related = feedbackItems(project).filter(n => n !== need && accepted(project,n) &&
     project.peers[[need.id,n.id].sort().join('/')]?.connected &&
-    activeLink(project,n)?.primary === activeLink(project,need)?.primary);
+    (activeLink(project,n)?.primary ?? null) === (activeLink(project,need)?.primary ?? null));
   const o = collect(project, need, need.problem, related);
   const anchor = sourcesFor(project, need)[0];
   if (anchor !== need && activeLink(project,anchor)?.by !== 'model' && !need.links.some(l => l.by !== 'model')) {

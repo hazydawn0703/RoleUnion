@@ -23,6 +23,7 @@ const coreTasks = {
   'match-goals': deepLow,
   'assess-goal': deep,
   'opportunity-advice': deep,
+  'prd-review': deep,
   draft: deepMax,
 };
 

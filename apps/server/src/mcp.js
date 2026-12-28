@@ -97,6 +97,7 @@ export async function handleMcp(request, response, { user, origin, workspacePath
       requireThat(version, 404, '找不到已采纳的 PRD。');
       return projects.approvedDraft(actor, project_id, prd_id, version.versionId);
     },
+    tasks: (actor, { project_id }) => projects.engineeringTasks(actor, project_id),
   });
   tool('start_engineering_change', '用采纳的 PRD 建立草稿 PR，提供规格、设计和实施任务。之后在返回的分支继续完成代码和测试。',
     { projectId, requestId, ...changeInput }, false, ({ projectId, requestId, ...body }) =>

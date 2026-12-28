@@ -220,8 +220,12 @@ function fakeModel(state) {
           change: 'No rounding change', reason: 'Rounding is not clear.', kind: 'satisfied',
           references: [{ path: 'src/orders.js', start: 999, end: 999 }], mergeWith: null },
       ] };
+    } else if (task === 'prd-review') {
+      assert(data.solutions.length && data.needs.length);
+      assert(!JSON.stringify(data).includes('gross_total'));
+      output = {summary:'Covers the reported scenarios',risks:'Check permissions',blockers:[]};
     } else if (task === 'draft') {
-      assert(data.opportunities.every(o=>o.decision.solutions.length));
+      assert(data.opportunities.every(o=>o.solutions.length));
       assert(data.parts[0].planning.evidence.length);
       assert(data.unresolved.length);
       assert(data.parts.every(part => part.acceptanceCriteria.length));
@@ -475,8 +479,15 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     }
     const a = await submit(refundAnswer, true);
     const pool = await when(p => p.needs[0]?.work.status === 'done');
-    assert(pool.needs[0].opportunity && !pool.needs[0].analysis);
-    assert(!state.calls.includes('select-files'));
+    assert(pool.needs[0].opportunity && pool.needs[0].analysis);
+    assert.equal(pool.opportunities[0].stage,'评估');
+    assert.equal(pool.drafts.length,1);
+    assert.deepEqual(pool.drafts[0].decisions,[]);
+    assert.equal(pool.drafts[0].versions[0].review.risks,'Check permissions');
+    assert.deepEqual(state.calls.slice(-3),['opportunity-advice','draft','prd-review']);
+    assert.deepEqual((await mcp(cookie,'list_engineering_tasks',{project_id:id})).tasks,[]);
+    const scopeFor = (o,selected) => ({opportunityId:o.id,revision:o.revision,selected});
+    const decisionFor = d => ({draftId:d.id,versionId:d.versions.at(-1).id});
     const goal = { title: 'Faster reconciliation', days: 30, deadline: '2025-12-01',
       standards: [{ type: 'metric', name: 'Time', unit: 'minutes', operator: '<=', target: 10 }] };
     await act('save-goal', { ...goal, revision: pool.revision, standards: [] }, 422);
@@ -493,11 +504,15 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(locked.needs[0].link.mode, 'pool');
     await link('extract');
     const extracted = await when(p => p.candidates.length && p.needs[0].work.status === 'done');
-    await act('draft', { revision: (await get()).revision, candidates: [extracted.candidates[0].id], rationale: 'Unassigned' }, 409);
+    assert(extracted.drafts[0].versions.at(-1).stale);
+    await act('prepare-draft',{opportunities:[scopeFor(extracted.opportunities[0])]},409);
+    await act('decide-draft',{...decisionFor(pool.drafts[0]),verdict:'accepted'},409);
     await link('auto');
     await when(p => p.needs[0].link?.primary && p.needs[0].work.status === 'done');
     assert.equal(waiting.needs[0].decisions[0].verdict, 'accepted');
-    assert(!waiting.needs[0].analysis, 'matching a goal does not trigger repository analysis');
+    assert(waiting.needs[0].analysis);
+    assert.equal(waiting.drafts.length,1);
+    assert.equal(waiting.drafts[0].versions.at(-1).context.goals[0].goalId,waiting.goals[0].id);
     assert(extracted.needs[0].analysis);
     assert(state.calls.includes('select-files'));
     await attach(cookie, { projectId: id }, 409);
@@ -571,7 +586,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await attach(editor, { projectId: id }, 409);
     await attach(tech, { projectId: id }, 403);
     await act('process', { needId: waiting.needs[0].id });
-    await when(project => project.candidates.length === 1);
+    await when(project => project.candidates.length === 1 && project.needs[0].work.status === 'done');
     const { projectId: secondId } = await attach(editor, { workspaceId: 'editor', name: 'Second', sources: create.sources });
     assert.deepEqual(new Set((await api('/projects', { cookie: editor })).map(p => p.id)), new Set([id, secondId]));
     assert.equal((await api('/projects/' + secondId, { cookie: editor })).name, 'Second');
@@ -629,7 +644,9 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const grouped = project.opportunities[0];
     assert.equal(grouped.members.length, 2);
     assert.equal(project.candidates.length, 1);
-    await act('draft', { revision: (await get()).revision, rationale: 'No investment', candidates: [project.candidates[0].id] },409);
+    assert.equal(project.drafts.length,1);
+    assert.equal(project.drafts[0].versions.at(-1).context.parts.length,2);
+    await act('draft',{},404);
     const split = { operation: 'move', id: grouped.id, source: grouped.members[1].id, destination: null,
       revision: grouped.revision, reason:'Separate scopes' };
     await memberAction(editor, 'opportunity', split, 403);
@@ -644,26 +661,24 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await memberAction(editor, 'opportunity', propose);
     await act('opportunity', propose, 409);
     const latest = async id => (await get()).opportunities.find(o=>o.id===id);
-    const manual = (await latest(one.id)).solutions[0];
+    const manual = (await latest(one.id)).solutions.find(s=>s.origin==='人工');
     await act('opportunity', { id:two.id, revision:two.revision, operation:'reuse', source:one.id, solutionId:manual.id });
     await act('opportunity', { id:one.id, revision:(await latest(one.id)).revision, operation:'advice' });
     assert.equal((await latest(one.id)).solutions.length,3);
     for (const {id} of separated.opportunities) {
       const o = await latest(id);
       const invest = {id,revision:o.revision,operation:'decide',stage:'投入',title:o.title,reason:'Finance reconciliation',revisit:'Check next month'};
-      await act('opportunity',invest,409);
-      await act('opportunity',{...invest, selected:[manual.id+':3']},409);
-      await memberAction(editor,'opportunity',{...invest,selected:[manual.id+':0']},403);
-      await act('opportunity',{...invest, selected:[manual.id+':0']});
-      assert.deepEqual((await latest(id)).history.at(-1).solutions[0].changes,['Refunds']);
+      await act('opportunity',{...invest,selected:[manual.id+':0']},422);
+      await memberAction(editor,'opportunity',invest,403);
+      await act('prepare-draft',{opportunities:[scopeFor(o,[manual.id+':3'])]},409);
+      assert.equal((await latest(id)).stage,'评估');
     }
     const [left, right] = separated.candidates;
     const part = right.parts[0].part;
     assert.equal(part.suggestedMerge, left.id);
-    const discarded = await act('draft', { revision: (await get()).revision, rationale: 'Refunds first', candidates: [right.id] });
     await act('regroup', { from: right.id, target: left.id, partId: part.id });
     assert.equal((await get()).candidates[0].parts.length, 2);
-    assert(!(await get()).drafts.some(d => d.id === discarded.id));
+    assert.equal((await get()).drafts.length,2,'code grouping does not discard reviewed product proposals');
     await act('undo-group', {});
     assert.equal((await get()).candidates.length, 2);
     await act('regroup', { from: right.id, target: left.id, partId: part.id });
@@ -671,24 +686,43 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.notEqual(singleton.id, left.id);
     await act('undo-group', {});
 
-    const draft = await memberAction(editor, 'draft', { revision: (await get()).revision, rationale: 'Refunds first', candidates: [left.id] });
+    const selection = async suffix => ({opportunities: await Promise.all([one,two].map(async o =>
+      scopeFor(await latest(o.id),[manual.id+':'+suffix])))});
+    await memberAction(viewer,'prepare-draft',await selection(1),403);
+    const draft = await memberAction(editor,'prepare-draft',await selection(1));
+    const joined = await get();
+    assert.equal(joined.drafts.filter(d=>d.supersededBy===draft.id).length,2);
+    await act('decide-draft',{...decisionFor(joined.drafts[0]),verdict:'accepted'},409);
     const edited = await act('edit-draft', { draftId: draft.id, versionId: draft.versionId,
-      sections: { ...draftSections, scope: 'Refund lines only' } });
-    await act('decide-draft', { draftId: draft.id, versionId: edited.versionId, verdict: 'returned', reason: 'Clarify scope.' });
-    const regenerated = await act('draft', { revision: (await get()).revision, draftId: draft.id, rationale: 'Refunds first', candidates: [left.id] });
+      sections: { ...draftSections, scope: 'Refund lines only', acceptance:'Unconfirmed edit' } });
+    assert.equal(state.calls.at(-1),'prd-review');
+    const regenerated = await act('prepare-draft',await selection(0));
     const versions = (await get()).drafts.find(item => item.id === draft.id).versions;
-    for (const version of [versions[0], versions.at(-1)]) {
-      assert.equal(version.sections.acceptance,
-        '### ' + refundRequest + '\n- 场景：' + refundCriterion.scenario + '\n  预期结果：' + refundCriterion.expectedResult +
-        '\n\n### Need net totals for reconciliation\n- 场景：Export orders for monthly reporting.\n  预期结果：Need net totals for reconciliation');
+    assert.equal(versions.length,3);
+    for (const version of versions) {
+      assert(version.sections.acceptance.includes(refundCriterion.scenario));
+      assert(version.sections.acceptance.includes(refundCriterion.expectedResult));
+      assert(version.sections.acceptance.includes('Need net totals for reconciliation'));
+      assert(!version.sections.acceptance.includes('Unconfirmed'));
     }
+    await act('decide-draft',{draftId:draft.id,versionId:edited.versionId,verdict:'accepted'},409);
     const review = { draftId: draft.id, versionId: regenerated.versionId };
+    await memberAction(editor,'decide-draft',{...review,verdict:'accepted'},403);
     const question = { ...review, question: 'Include returns?', section: 'acceptance', kind: 'blocking' };
     await memberAction(viewer, 'ask-question', question, 403);
     const issue = await act('ask-question', question);
     await act('decide-draft', { ...review, verdict: 'accepted', reason: 'Ready.' }, 409);
     await act('answer-question', { ...review, question_id: issue.id, answer: 'Yes.' });
-    await act('decide-draft', { draftId: draft.id, versionId: regenerated.versionId, verdict: 'accepted', reason: 'Ready.' });
+    await act('decide-draft', { ...review, verdict: 'accepted', reason: 'Ready.' });
+    const invested = await get();
+    for (const o of invested.opportunities) {
+      assert.equal(o.stage,'投入');
+      assert.deepEqual(o.history.at(-1).solutions[0].changes,['Refunds']);
+      assert.equal(o.pending.length,0);
+    }
+    const tasks = (await mcp(cookie,'list_engineering_tasks',{project_id:id})).tasks;
+    assert(tasks.some(t => t.kind==='implement' && t.prd_id===draft.id && t.version===regenerated.versionId));
+    await mcp(other,'list_engineering_tasks',{project_id:id},404);
     assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '待开发');
     const statusUpdate = { needId: first.id, revision: (await get()).revision, status: '已上线', reason: 'Verified production', release: '' };
     await act('set-implementation', statusUpdate, 422);
@@ -697,17 +731,16 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await act('set-implementation', { ...statusUpdate, release: 'https://example.com/releases/1' });
     assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '已上线');
     await act('set-implementation', { ...statusUpdate, revision: (await get()).revision, release: 'https://example.com/releases/1' });
-    const combined = await act('draft',{revision:(await get()).revision, opportunityIds:[one.id,two.id], rationale:'Shared solution'});
-    const combinedVersion = (await get()).drafts.find(d=>d.id===combined.id).versions[0];
+    const combinedVersion = versions.at(-1);
     assert.equal(combinedVersion.context.opportunities.length,2);
     const history = (await get()).trace.items;
-    const prdKey = 'prd:'+combined.id+':'+combinedVersion.id;
+    const prdKey = 'prd:'+draft.id+':'+combinedVersion.id;
     for (const part of combinedVersion.context.parts)
       assert(history.find(row=>row.key==='need:'+part.needId).links.includes(prdKey));
     const lookup = (cookie,query) => api('/trace-search',{cookie,body:{workspace:'owner',query}});
     assert((await lookup(cookie,combinedVersion.id)).hits.some(hit=>hit.key===prdKey));
     assert(combinedVersion.context.parts.every(p=>p.part.change==='Refunds'));
-    await act('decide-draft',{ draftId:combined.id,versionId:combined.versionId,verdict:'accepted',reason:'Duplicate' },409);
+    await act('decide-draft',{...review,verdict:'accepted',reason:'Duplicate'},409);
     const pending = (await feedback(invite)).followups;
     assert.equal(pending.length, 1);
     assert.deepEqual(Object.keys(pending[0]).sort(), ['conversationId','criteria','id','problem']);
@@ -727,7 +760,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const version = await mcp(cookie, 'read_approved_prd', { project_id: id, prd_id: draft.id });
     assert.equal(version.versionId, regenerated.versionId);
     assert.deepEqual(version.goals.map(g => g.primary), [true, false]);
-    assert.equal(version.rationale, 'Refunds first');
+    assert.equal(version.rationale, versions.at(-1).rationale);
     const changeInput = { projectId: id, confirmed: true, baseSha: state.sha, draftId: draft.id,
       versionId: version.versionId, specifications: [spec], design: 'Use the net total at export.', tasks: ['Test order export'] };
     const change = await mcp(cookie, 'start_engineering_change', { ...changeInput, requestId: randomUUID() });
@@ -746,27 +779,24 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(delivery.changes[0].pull.state, 'merged');
     assert(delivery.releases.some(release => release.needId === first.id));
 
-    const reused = await act('draft', { revision: (await get()).revision, rationale: 'Refunds first', candidates: [left.id] });
-    assert(reused.shared);
-    assert.equal(reused.id, draft.id);
+    await act('prepare-draft',await selection(0),409);
     await link('pool');
     await when(p => p.needs[0].work.status === 'done');
     await link('auto');
     await when(p => p.needs[0].work.status === 'done');
-    const outdated = await act('draft', { revision: (await get()).revision, rationale: 'Refunds first', candidates: [left.id] });
-    await act('decide-draft', { draftId: outdated.id, versionId: outdated.versionId, verdict: 'accepted', reason: 'Duplicate' }, 409);
     state.sha = 'b'.repeat(40);
     await act('refresh', {});
+    await when(p => p.needs.every(n=>n.work.status === 'done'));
     assert.equal((await get()).planId, project.planId);
-    await act('decide-draft', { draftId: outdated.id, versionId: outdated.versionId, verdict: 'accepted', reason: 'Wrong commit.' }, 409);
-
+    assert.equal((await get()).drafts.length,3,'existing approvals cannot trigger another draft for the same feedback');
     await new Promise(resolve => server.close(resolve));
     await start();
     cookie = await login('owner');
     const restored = await get();
-    assert.equal(restored.drafts[0].versions.length, 3);
-    assert.equal(restored.drafts[0].decisions.at(-1).verdict, 'accepted');
-    assert.equal(restored.drafts[0].versions[2].context.sha, 'a'.repeat(40));
+    const savedDraft = restored.drafts.find(d => d.id===draft.id);
+    assert.equal(savedDraft.versions.length,3);
+    assert.equal(savedDraft.decisions.at(-1).verdict, 'accepted');
+    assert.equal(savedDraft.versions[2].context.sha, 'a'.repeat(40));
     state.policy = repoPolicy + '\nNew roadmap.';
     state.blocked = true;
     await act('process', { needId: first.id });
@@ -859,6 +889,9 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(bug.problem,'Export crashes');
     assert.equal(bug.flow.stage,'待确认');
     assert(!bug.opportunityId && !saved.bugs);
+    const investigations = (await mcp(cookie,'list_engineering_tasks',{project_id:id})).tasks;
+    assert(investigations.some(t=>t.kind==='reproduce' && t.feedback_id===bug.id));
+    assert(!(await mcp(await login('reader'),'list_engineering_tasks',{project_id:id})).tasks.some(t=>t.kind==='reproduce'));
     assert.equal((await api(thread, { cookie: author })).outcomes[0].status, 'reported');
     const reader=await login('reader');
     const repairInput={feedback_ids:[bug.id],scope:'Restore export',basis:'Reproduced on export',restore:true,acceptance:'CSV downloads'};
@@ -928,6 +961,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const release = { ...review, url: 'https://example.com/releases/2' };
     await memberAction(await login('reader'), 'record-release', release, 403);
     const released = await act('record-release', release);
+    assert(!(await mcp(cookie,'list_engineering_tasks',{project_id:id})).tasks.some(t=>t.prd_id===draft.id));
     assert(released.count > 0);
     const releasedTrace = (await get()).trace.items;
     const publication = releasedTrace.find(r=>r.type==='发布' && r.detail===release.url);
