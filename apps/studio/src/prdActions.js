@@ -1,5 +1,20 @@
 import { escape, jumpToReview, readingText, recommendationText, trackDecisionEdit } from './solutionFields.js';
 
+export const productResults = { accepted: '已采纳', deferred: '暂缓观察', rejected: '未采纳 · 已归档', withdrawn: '来源已移除' };
+const observation = '新增一位独立反馈人提出同类有效反馈后，Agent 会自动复评，不会自动采纳。';
+const archive = '停止自动跟进，后续相似反馈将独立评估。';
+
+export function opportunityStage(o) {
+  if (o.stage === '归档') return { label: '已归档', note: archive };
+  if (o.stage !== '暂缓') return { label: o.stage };
+  if (o.history.findLast(e => e.type === '决策')?.verdict !== 'deferred')
+    return { label: '手动暂缓', note: '暂停自动复评。负责人可将状态改为「评估」后继续。' };
+  if (!o.revisitDue) return { label: '暂缓观察', note: observation };
+  return { label: '待复评', note: o.canInvest
+    ? '已有新的反馈人提出同类需求。复评后仍需负责人决定是否采纳。'
+    : '已有新的反馈人提出同类需求。请先统一主目标，再由 Agent 复评。' };
+}
+
 export function decisionPanel(review, hintId) {
   const id = escape(hintId);
   return '<h4>产品决策</h4><div role="status" id="' + id + '">'
@@ -7,19 +22,24 @@ export function decisionPanel(review, hintId) {
       : '<div class="approval-note">' + escape(review.reason) + '</div>') + '</div>'
     + '<div class="actions" data-decisions><button class="primary" data-accept aria-describedby="' + id
     + '" type="submit" value="accepted"' + (review.ready ? '' : ' disabled') + '>采纳并投入</button>'
-    + '<button type="button" data-decide value="deferred">暂缓</button>'
-    + '<button type="button" data-decide value="rejected">不采纳</button></div>'
+    + '<button type="button" data-decide value="deferred">暂缓观察</button>'
+    + '<button type="button" data-decide value="rejected">不采纳并归档</button></div>'
     + '<small>采纳仅确认本版 PRD 和方案投入。合并代码与发布仍需单独授权。</small>';
 }
 
 function explainDecision(button) {
   const choices = button.closest('[data-decisions]');
-  const label = button.value === 'deferred' ? '暂缓' : '不采纳';
+  const defer = button.value === 'deferred';
+  const note = defer ? '关联机会将回到机会池。' + observation
+    : '关联机会将归档，' + archive + '如果只是方案不合适，可取消后调整方案与改动范围。';
+  const descriptionId = choices.querySelector('[data-accept]').getAttribute('aria-describedby') + '-effect';
   const panel = document.createElement('div');
   panel.className = 'decision-reason';
-  panel.innerHTML = '<label>' + label + '原因（必填）<textarea name="reason" rows="4" maxlength="1500" required></textarea></label>'
+  panel.innerHTML = '<p id="' + escape(descriptionId) + '">' + note + '</p>'
+    + '<label>' + (defer ? '暂缓' : '不采纳') + '原因（必填）<textarea name="reason" rows="4" cols="16" maxlength="1500" required aria-describedby="'
+    + escape(descriptionId) + '"></textarea></label>'
     + '<div class="actions"><button type="button">取消</button><button class="primary" type="submit" value="'
-    + button.value + '">确认' + label + '</button></div>';
+    + escape(button.value) + '">' + (defer ? '确认暂缓' : '确认归档') + '</button></div>';
   const field = panel.querySelector('textarea');
   field.oninput = () => field.setCustomValidity(field.value.trim() ? '' : '请填写原因。');
   panel.querySelector('button').onclick = () => {

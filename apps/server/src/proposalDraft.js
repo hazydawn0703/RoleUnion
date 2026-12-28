@@ -4,7 +4,7 @@ import { acceptanceCriteria, draftSections } from './analysis.js';
 import { activeLink, goalSnapshot } from './goals.js';
 import { requireThat } from './http.js';
 import { opportunityBoard, strategyKey } from './opportunities.js';
-import { invest, paused, recommend, updateOpportunity } from './portfolio.js';
+import { decideOpportunity, invest, paused, recommend } from './portfolio.js';
 import { unresolved } from './productRules.js';
 import { feedbackItems, priorityScore, requireAssessment } from './requirements.js';
 import { selection } from './solutions.js';
@@ -165,7 +165,7 @@ export async function prepareDraft(project, input, by, { advise, generate, revie
   return { id: draft.id, versionId: version.id };
 }
 
-export async function decideProduct(project, board, version, body, by) {
+export function decideProduct(project, board, version, body, by) {
   const { verdict, reason } = z.object({
     verdict: z.enum(['accepted', 'deferred', 'rejected']), reason: z.string().trim().max(1500).optional(),
   }).parse(body);
@@ -177,10 +177,7 @@ export async function decideProduct(project, board, version, body, by) {
     if (verdict === 'accepted') {
       invest(project, view, scope.revision, scope.selected, by, strategyKey(project), rationale);
     } else {
-      await updateOpportunity(project, feedbackItems(project), board, {
-        id: scope.id, revision: scope.revision, operation: 'decide', title: scope.title,
-        stage: verdict === 'deferred' ? '暂缓' : '归档', reason: rationale, revisit: '有新证据时重新评估。',
-      }, by, strategyKey(project));
+      decideOpportunity(project, board, scope, verdict, rationale, by, strategyKey(project));
     }
   }
   return { verdict, reason: rationale };

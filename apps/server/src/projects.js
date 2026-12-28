@@ -5,7 +5,7 @@ import { projectFields, activeProject, deletionMatches, deletionRecord, question
   addQuestion, unresolved, registerRelease, releaseUrl } from './productRules.js';
 import { projectTrace } from './projectTrace.js';
 import { assessReminders, resolveReminder, searchTrace } from './trace.js';
-import { updateOpportunity, opportunityFor, paused } from './portfolio.js';
+import { archived, updateOpportunity, opportunityFor, paused, reopenDeferred } from './portfolio.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { measureAnalysis, measureRepository } from './analysisMetrics.js';
@@ -13,7 +13,7 @@ import { inventoryScope } from './repositoryInventory.js';
 import { pendingProduct, freshDraft, requireCurrentEvidence, prepareDraft, suggestDraftRevision, reviseDraft,
   decideProduct, withdrawEmptyDrafts } from './proposalDraft.js';
 import { collectCode, complaint } from './analysis.js';
-import { feedbackItems, requirementView, implementationStatuses, hasAssessment, requireAssessment, assessmentSchema } from './requirements.js';
+import { archivedFeedback, feedbackItems, requirementView, implementationStatuses, hasAssessment, requireAssessment, assessmentSchema } from './requirements.js';
 import { HttpError, requireThat } from './http.js';
 import { changeInput, proposeChange, proposeTakeover, refreshPull, takeoverInput } from './governance.js';
 
@@ -355,6 +355,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
             await mutate(() => read(projectId), queued.work.id + '/planning/' + project.planId, 'planning/' + queued.id, async current => {
               const need = find(feedbackItems(current), queued.id);
               requireThat(need.work.id === queued.work.id, 409, '任务已更新。');
+              if (archivedFeedback(current, need)) return {};
               const decision = await classify(current, need);
               if (decision.verdict === 'accepted') {
                 await matchNeed(current, need, data => callModel(() => analysis.matchGoals(data)), queue);
@@ -364,22 +365,27 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
             });
             await mutate(() => read(projectId), queued.work.id, 'process/' + queued.id, async current => {
               const need = find(feedbackItems(current), queued.id);
+              requireThat(need.work.id === queued.work.id, 409, '任务已更新。');
+              need.work.status = 'done';
+              if (archivedFeedback(current, need)) return {};
               requireAssessment(need);
               const decision = decisionFor(current, need);
               requireThat(decision, 409, '规划已更新。');
-              requireThat(need.work.id === queued.work.id, 409, '任务已更新。');
-              need.work.status = 'done';
+              if (decision.verdict !== 'accepted') return {};
               const view = opportunityBoard(current).find(o => o.id === need.opportunityId);
-              if (decision.verdict === 'accepted' && view && !paused(view)) {
-                const first = feedbackItems(current).find(n => n.id === view.pending[0]);
-                const source = first ?? need;
-                if (current.repo && canAnalyze(current, source) && (first || need.work.refresh)) {
-                  const previous = source.analysis;
-                  await measureAnalysis(metrics, () => analyze(current, source, need.work.refresh));
-                  if (source.analysis !== previous) source.analysis.metrics = metrics;
-                }
-                if (first) await prepareOpportunity(current, view.id);
+              if (!view) return {};
+              if (paused(view)) {
+                const waiting = feedbackItems(current).some(n => view.pending.includes(n.id) && n.work?.status === 'queued');
+                if (waiting || !view.pending.length || !reopenDeferred(current, view)) return {};
               }
+              const first = feedbackItems(current).find(n => n.id === view.pending[0]);
+              const source = first ?? need;
+              if (current.repo && canAnalyze(current, source) && (first || need.work.refresh)) {
+                const previous = source.analysis;
+                await measureAnalysis(metrics, () => analyze(current, source, need.work.refresh));
+                if (source.analysis !== previous) source.analysis.metrics = metrics;
+              }
+              if (first) await prepareOpportunity(current, view.id);
               return {};
             });
           } catch (error) {
@@ -705,9 +711,11 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
                 }
                 for (const id of old.pending.filter(k => k !== item.id)) changePeer(project,{needId:item.id,peerId:id,connected:false},user.id);
                 for (const n of feedbackItems(project).filter(n => old.pending.includes(n.id) || n.opportunityId === item.opportunityId)) {
-                  if (lead(project,n)) queue(n);
+                  if (lead(project,n) || (n === item && opportunityFor(project,item)?.stage === '暂缓')) queue(n);
                 }
                 withdrawEmptyDrafts(project,old.id,user.id);
+              } else if (body.operation === 'decide' && body.stage === '评估' && archived(board.find(o => o.id === body.id))) {
+                feedbackItems(project).filter(n => n.opportunityId === body.id).forEach(queue);
               } else if (body.operation === 'decide') {
                 const item = feedbackItems(project).find(n => n.opportunityId === body.id && lead(project,n));
                 if (item) queue(item);
@@ -856,14 +864,15 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               project.name = input.name;
               if (digest(input.sources) !== digest(project.sources)) {
                 await refresh(project, input.sources);
-                feedbackItems(project).filter(n => !decisionFor(project, n)).forEach(queue);
+                feedbackItems(project).filter(n => !archivedFeedback(project,n) && !decisionFor(project, n)).forEach(queue);
               }
               return {};
             }
             case 'refresh': {
               const sha = project.sha;
               await refresh(project, body.sources === undefined ? project.sources : sourcesSchema.parse(body.sources));
-              feedbackItems(project).filter(n => !decisionFor(project,n) || (sha !== project.sha && accepted(project,n))).forEach(queue);
+              feedbackItems(project).filter(n => !archivedFeedback(project,n) &&
+                (!decisionFor(project,n) || (sha !== project.sha && accepted(project,n)))).forEach(queue);
               return { sha: project.sha };
             }
             case 'process': {
@@ -950,7 +959,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
                 if (body.verdict === 'accepted') {
                   requireThat(!draft.questions?.some(unresolved),409,'请先处理阻塞问题和待确认修订。');
                 }
-                decision = await decideProduct(project,board,version,body,user.id);
+                decision = decideProduct(project,board,version,body,user.id);
               }
               draft.decisions.push({ ...decision, versionId: version.id, by: user.id, at: now() });
               return { id: draft.id };

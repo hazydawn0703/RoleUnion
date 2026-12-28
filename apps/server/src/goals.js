@@ -1,4 +1,4 @@
-import { feedbackItems } from './requirements.js';
+import { archivedFeedback, feedbackItems } from './requirements.js';
 import { metric, reviewDays, nextReview, surveyResult } from './productRules.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -122,7 +122,7 @@ export function reviewData(project, goal, today = new Date().toISOString().slice
     if (['部分解决', '仍未解决'].includes(f.result)) events.add('用户仍有困难');
     if (f.result === '已解决') events.add('用户确认解决');
   }
-  const opportunities = feedbackItems(project).filter(n => activeLink(project, n)?.suggestGoal === goal.id &&
+  const opportunities = feedbackItems(project).filter(n => !archivedFeedback(project,n) && activeLink(project, n)?.suggestGoal === goal.id &&
     n.decisions.at(-1)?.planId === project.planId && n.decisions.at(-1).verdict === 'accepted')
     .map(n => ({ id: n.links.at(-1).id, problem: n.problem, reason: n.links.at(-1).reason }));
   if (opportunities.some(o => !seen.has(o.id))) events.add('机会池有新依据');
