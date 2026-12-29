@@ -280,7 +280,7 @@ async function openProject(path, installUrl) {
   let kindFilter='',severityFilter='';
 
   const inProgress = () => project.needs.some(n => n.work?.status === 'queued');
-  const editing = () => document.querySelector('dialog[open], details[open] form, form :focus, textarea:focus, [aria-busy=true], [data-edited], .agent-preview, .decision-reason');
+  const editing = () => document.querySelector('dialog[open], details[open] form, form :focus, textarea:focus, [aria-busy=true], [data-edited], .decision-reason');
   function watch(current) {
     clearTimeout(timer);
     if (!inProgress()) return;
@@ -617,7 +617,7 @@ async function openProject(path, installUrl) {
       .map(scope => button('查看机会 · ' + scope.title, () => navigate('planning', scope.id)));
     const header = [
       el('div', { className: 'card-heading' }, el('h2', {}, version.sections.title),
-        badge(state?.ready ? el('span', { 'data-review-label': true }, state.label) : draftStatus(draft, version),
+        badge(state ? el('span', { 'data-review-label': true }, state.label) : draftStatus(draft, version),
           decision?.verdict || (state?.ready ? 'accepted' : 'review'))),
       row(traceLink(recordKey), muted(new Set(version.context.parts.map(p => p.needId)).size + ' 条原始反馈'), links),
     ];
@@ -639,10 +639,11 @@ async function openProject(path, installUrl) {
       state ? el('section', {
         className: 'panel decision-card', oninput: event => trackDecisionEdit(event.target),
         onclick: event => handleReviewClick(event.target, (form, selection) =>
-          api(path + '/suggest-revision', { draftId: draft.id, versionId: version.id, selection })),
+          api(path + '/suggest-revision', { draftId: draft.id, versionId: version.id, selection }),
+          (_form, sections) => action('edit-draft', { draftId: draft.id, versionId: version.id, sections })),
       }, header,
       state.stale ? el('p', { className: 'review-alert' }, state.reason)
-        : !state.ready && el('div', { innerHTML: reviewChecklist(state, { editable: true, requireDiscussion: true }) }),
+        : !state.ready && el('div', { innerHTML: reviewChecklist(state, { editable: true }) }),
       decisionEditor(draft, version, state), teamDiscussion(draft, version, state), content,
       !state.stale && decisionControls(draft, version, state))
       : block(header, updating && el('p', { role: 'status' }, '正在核对最新反馈，完成后会自动更新此页。'), content,

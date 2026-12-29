@@ -154,27 +154,31 @@ export function recommendationText(item, editable = false) {
     + '<button type="button" data-unpick hidden>撤销采纳</button></div>';
 }
 
-export function reviewChecklist(state, { editable = false, requireDiscussion = false } = {}) {
+export function adviceProgress(count, total) {
+  return '已采纳 ' + count + '/' + total + ' 项。' + (count < total ? '请确认全部建议后一次写入。' : '写入后将自动保存新版本并重新评审。');
+}
+
+export function reviewChecklist(state, { editable = false } = {}) {
   const { ai, blocking, total, stale } = state;
   if (stale || !total) return '';
   const counts = [ai.length && 'AI 评审 ' + ai.length, blocking.length && '团队讨论 ' + blocking.length].filter(Boolean);
-  const first = requireDiscussion && blocking.length > 0;
+  const canSuggest = editable && ai.length && !blocking.length;
   const hasAdvice = state.recommendations?.length === ai.length;
   const items = ai.map(text => ({ text, source: 'AI 评审' }))
     .concat(blocking.map(q => ({ text:q.text, source: q.answer ? '待确认修订' : '团队提问', id:q.id,
       action: q.answer ? '确认修订' : '答复问题' })));
   return '<section class="review-check" data-review-target="checklist" tabindex="-1">'
     + '<header><h4>采纳前需解决 · ' + total + ' 项</h4><span>' + counts.join('　·　') + '</span></header>'
-    + (editable && ai.length && !first ? '<div class="agent-offer">'
+    + (canSuggest ? '<div class="agent-offer">'
       + '<button type="button" class="primary" data-apply-advice' + (hasAdvice ? '' : ' hidden') + '>采纳全部建议</button>'
-      + '<button class="' + (hasAdvice ? '' : 'primary') + '" type="button" data-suggest>'
-      + (hasAdvice ? '预览修订稿' : '生成修订建议') + '</button>'
-      + '<span role="status">' + (hasAdvice ? '可逐项采纳后一起写入。采纳全部会直接生成草稿，不会保存。'
+      + '<button type="button" class="primary" data-write disabled' + (hasAdvice ? '' : ' hidden') + '>写入修订稿并复评</button>'
+      + (hasAdvice ? '' : '<button type="button" class="primary" data-suggest>生成修订建议</button>')
+      + '<span role="status">' + (hasAdvice ? adviceProgress(0, ai.length)
         : 'Agent 将为 ' + ai.length + ' 项评审问题提供建议，原稿不变。') + '</span></div>' : '')
     + '<ol>' + items.map((item, i) =>
       '<li><span class="issue-index" aria-hidden="true">' + (i+1) + '</span><div class="issue-copy">'
       + (counts.length > 1 ? '<small>' + item.source + '</small>' : '') + issueText(item.text)
-      + (i < ai.length ? '<div class="agent-advice">' + recommendationText(state.recommendations?.[i], editable && !first) + '</div>' : '') + '</div>'
+      + (i < ai.length ? '<div class="agent-advice">' + recommendationText(state.recommendations?.[i], canSuggest) + '</div>' : '') + '</div>'
       + (editable && item.action ? '<button type="button" data-review-jump="discussion" data-question-id="'
         + escape(item.id) + '">' + item.action + '</button>' : '') + '</li>').join('')
     + '</ol>' + (!editable ? '<p>请联系项目编辑者处理。</p>' : blocking.length ? '<p>请答复团队提问，并确认待处理的修订。</p>' : '')

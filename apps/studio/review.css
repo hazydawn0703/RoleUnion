@@ -27,7 +27,7 @@
   align-items: start; padding: .75rem 0; margin: 0;
 }
 .review-check > ol > li + li { border-top: 1px solid var(--line); }
-.decision-card [data-decisions][hidden], .decision-card .agent-preview[hidden] { display: none; }
+.decision-card [data-decisions][hidden] { display: none; }
 .decision-card .decision-reason { display: grid; gap: .75rem; }
 .decision-card .decision-reason textarea { display: block; width: 100%; resize: none; overflow-y: auto; }
 .decision-card .decision-reason .actions { justify-content: flex-end; }
@@ -41,19 +41,33 @@
   background: color-mix(in srgb, var(--muted) 8%, transparent);
   cursor: progress;
 }
-.agent-offer:has([aria-busy]) button { cursor: progress; }
-.decision-card .advice-applied {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
-  gap: .5rem; padding: .7rem .85rem; margin-bottom: .8rem; border-radius: .6rem;
-  font-size: .86rem; background: color-mix(in srgb, var(--accent) 6%, transparent);
+.decision-card[aria-busy=true] button { cursor: progress; }
+.decision-card:has(.review-progress) :is(.approval-note, [data-edit-warning]) { display: none; }
+.decision-card .review-check:has(> .review-progress) { border-color: var(--line); }
+.decision-card .review-progress {
+  display: grid; justify-items: center; gap: .45rem; text-align: center;
+  padding: 2.4rem 1rem; scroll-margin-block: 9rem 1rem;
+  background: color-mix(in srgb, var(--accent) 3%, transparent); border-radius: 13px;
+}
+.review-progress strong { font-size: 1rem; }
+.review-progress small { color: var(--muted); font-size: .85rem; }
+.review-progress > span {
+  width: 1.65rem; height: 1.65rem; margin-bottom: .4rem;
+  border: 3px solid color-mix(in srgb, var(--accent) 16%, transparent);
+  border-top-color: var(--accent); border-radius: 50%;
+  animation: prd-review-spin .9s linear infinite;
+}
+@keyframes prd-review-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .review-progress > span { animation: none; }
 }
 .issue-copy:last-child { grid-column: 2 / -1; }
 .decision-card .advice-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: .7rem; }
 .decision-card .advice-actions [hidden], .decision-card .human-choice [hidden] { display: none; }
-.decision-card .agent-advice button, .decision-card .advice-applied button {
+.decision-card .agent-advice button {
   font-size: .82rem; padding: .35rem .65rem; min-height: 2rem; width: fit-content;
 }
-.decision-card button[data-pick], .decision-card .advice-applied button {
+.decision-card button[data-pick] {
   color: var(--accent); background: transparent; font-weight: 600;
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
 }
@@ -80,21 +94,16 @@
   accent-color: var(--accent); flex: none; margin: .2em 0 0; padding: 0;
   width: 1rem; height: 1rem; min-height: 0; cursor: pointer;
 }
-.decision-card .human-choice label:is(:hover, :focus-within, :has(:checked)) { border-color: var(--accent); }
+.decision-card .human-choice:disabled :is(label, input, textarea) { cursor: not-allowed; }
+.decision-card .human-choice:disabled label:not(:has(:checked)) { color: var(--muted); }
+.decision-card .human-choice:enabled label:is(:hover, :focus-within), .decision-card .human-choice label:has(:checked) { border-color: var(--accent); }
 .decision-card .human-choice label:has(:checked) { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .decision-card .human-choice textarea { width: 100%; resize: none; font-weight: 400; min-height: 4.5rem; }
 .choice-error { color: var(--review-warn); font-size: .84rem; }
 .choice-error:empty { display: none; }
-.agent-preview { margin: 0 1rem 1rem; border-top: 1px solid var(--line); padding-top: 1rem; scroll-margin-top: 9rem; }
-.decision-card .agent-preview h4 { color: var(--accent); }
-.agent-preview > p { margin: .25rem 0 .85rem; color: var(--muted); font-size: .85rem; }
-.agent-preview > p[role=status] { color: var(--review-warn); }
-.agent-preview .actions { margin-top: 1rem; }
 .decision-card .previous-text { margin: .5rem 0 .8rem; padding: .55rem .75rem; background: color-mix(in srgb, var(--accent) 5%, transparent); border: none; border-radius: .55rem; }
 .decision-card .previous-text > summary { color: var(--muted); font-size: .83rem; font-weight: 500; margin: 0; cursor: pointer; }
 .decision-card .previous-text[open] > summary { margin-bottom: .5rem; }
-.decision-card .agent-preview > details { padding: .65rem 0; border: 0; border-top: 1px solid var(--line); }
-.decision-card .agent-preview > details > summary { cursor: pointer; font-weight: 650; }
 .decision-card .decision-editor textarea:not([name="title"]) { min-height: 7rem; max-height: 55vh; field-sizing: content; }
 .decision-card :is(.decision-editor,.team-review,.prd-main,.decision-brief) > details[open] > summary { color: var(--accent); margin-bottom: .8rem; }
 .issue-index {
@@ -130,8 +139,6 @@
 .decision-brief .proposal-scope > div { border-top: 1px solid var(--line); padding-top: .7rem; margin-top: .7rem; }
 @container (max-width: 32rem) {
   .decision-card .agent-offer { margin-inline: .75rem; }
-  .agent-preview { margin-inline: .75rem; }
-  .agent-preview .actions button { flex: 1 1 auto; }
   .review-check > ol { padding-inline: .75rem; }
   .review-check > ol > li { grid-template-columns: auto minmax(0,1fr); gap: .45rem; }
   .review-check button[data-review-jump] { grid-column: 2; }
