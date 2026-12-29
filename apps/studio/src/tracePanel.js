@@ -75,9 +75,11 @@ export function mountTrace(host, {trace, root, search, switchProject, go, assess
       const item = index.get(key);
       if (!item) { body.append(node('p','记录已更新或无权访问，请重新搜索。')); return; }
       body.append(node('small',[item.type,item.status,dated(item.at)].filter(Boolean).join(' · ')),node('h3',item.title));
-      if (item.detail) body.append(node('p',item.detail));
+      const detail = root.querySelector('template[data-trace-detail="' + CSS.escape(key) + '"]');
+      if (detail) body.append(detail.content.cloneNode(true));
+      else if (item.detail) body.append(node('p',item.detail));
       body.append(node('small',item.key.split(':').slice(1).join(' / ')));
-      if (go && /^(need|op|goal|prd|delivery):/.test(key))
+      if (go && !detail && /^(need|op|goal|prd|delivery):/.test(key))
         body.append(button('打开'+item.type,()=>{dialog.close();go(item);}));
       const related = new Set(item.links);
       for (const k of item.links) {

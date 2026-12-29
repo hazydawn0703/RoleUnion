@@ -47,10 +47,9 @@
   gap: .5rem; padding: .7rem .85rem; margin-bottom: .8rem; border-radius: .6rem;
   font-size: .86rem; background: color-mix(in srgb, var(--accent) 6%, transparent);
 }
-.decision-card .agent-advice button { margin: .55rem .55rem 0 0; }
-.decision-card .agent-advice [data-pick][aria-pressed=true] {
-  background: color-mix(in srgb, var(--accent) 9%, transparent); border-color: var(--accent);
-}
+.issue-copy:last-child { grid-column: 2 / -1; }
+.decision-card .advice-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: .7rem; }
+.decision-card .advice-actions [hidden], .decision-card .human-choice [hidden] { display: none; }
 .decision-card .agent-advice button, .decision-card .advice-applied button {
   font-size: .82rem; padding: .35rem .65rem; min-height: 2rem; width: fit-content;
 }
@@ -58,10 +57,34 @@
   color: var(--accent); background: transparent; font-weight: 600;
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
 }
-.decision-card button[data-pick]:hover { border-color: var(--accent); }
+.decision-card button[data-pick]:enabled:hover { border-color: var(--accent); }
+.decision-card :is(button[data-pick][aria-pressed=true], button[data-apply-advice]:disabled:not(.primary)) {
+  opacity: 1; color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-color: transparent; cursor: default;
+}
+.decision-card [data-unpick] { background: transparent; border: none; color: var(--muted); font-weight: 500; }
+.decision-card [data-unpick]:hover { text-decoration: underline; }
 .decision-card .agent-advice p { display: block; margin: .4rem 0; max-width: 44em; line-height: 1.75; font-size: .88rem; }
 .agent-advice strong { color: var(--accent); margin-inline-end: .55em; font-size: .82rem; }
-.agent-advice .human-choice strong { color: var(--review-warn); }
+.decision-card .agent-advice .human-choice {
+  display: grid; gap: .4rem; padding: 0; margin: .7rem 0; min-width: 0; max-width: 48rem;
+  border: 0; background: transparent; scroll-margin-top: 9rem;
+}
+.decision-card .human-choice legend { padding: 0; margin: 0 0 .4rem; font-size: .83rem; color: var(--review-warn); font-weight: 650; }
+.decision-card .human-choice label {
+  display: flex; align-items: flex-start; gap: .55rem; padding: .55rem .75rem; margin: 0;
+  cursor: pointer; border: 1px solid var(--line); border-radius: .6rem; color: inherit;
+  font-weight: 450; font-size: .89rem; line-height: 1.55;
+}
+.decision-card .human-choice input[type=radio] {
+  accent-color: var(--accent); flex: none; margin: .2em 0 0; padding: 0;
+  width: 1rem; height: 1rem; min-height: 0; cursor: pointer;
+}
+.decision-card .human-choice label:is(:hover, :focus-within, :has(:checked)) { border-color: var(--accent); }
+.decision-card .human-choice label:has(:checked) { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.decision-card .human-choice textarea { width: 100%; resize: none; font-weight: 400; min-height: 4.5rem; }
+.choice-error { color: var(--review-warn); font-size: .84rem; }
+.choice-error:empty { display: none; }
 .agent-preview { margin: 0 1rem 1rem; border-top: 1px solid var(--line); padding-top: 1rem; scroll-margin-top: 9rem; }
 .decision-card .agent-preview h4 { color: var(--accent); }
 .agent-preview > p { margin: .25rem 0 .85rem; color: var(--muted); font-size: .85rem; }
@@ -101,12 +124,6 @@
   background: transparent; line-height: 1.4;
 }
 .decision-card button[data-review-jump]:hover { background: color-mix(in srgb,var(--accent) 7%, transparent); }
-.review-context {
-  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .35rem;
-  background: var(--review-light); padding: .85rem 1rem; border-radius: .65rem; margin-block: .7rem;
-}
-.review-context > strong { color: var(--review-warn); font-size: .85rem; }
-.review-context .issue-copy { grid-column: 1 / -1; }
 .decision-brief { min-width: 0; line-height: 1.65; overflow-wrap: anywhere; }
 .decision-brief :is(p,ul) { margin: .5rem 0 0; font-size: .92rem; white-space: pre-wrap; }
 .decision-brief ul { padding-inline-start: 1.25rem; }
@@ -145,3 +162,14 @@
 .reading-note > strong { display: block; font-size: .85rem; color: var(--accent); margin-block-end: .15rem; }
 .issue-copy .reading-text { font-size: .9rem; margin-block-start: .3em; }
 .decision-brief li:has(> .reading-text) + li { margin-top: .35rem; }
+
+dialog.trace-dialog:has(.prd-record) { width: min(46rem, 100vw); }
+.trace-dialog .prd-record { display: grid; grid-template-columns: minmax(0,1fr); gap: .8rem; }
+.prd-record .criteria { margin: 0; }
+.prd-record .criteria dt { color: var(--accent); font-size: .96rem; font-weight: 650; }
+.prd-record .criteria dd { margin: .45rem 0 1.25rem; }
+.prd-record details { border-top: 1px solid var(--line); padding-block: .75rem 0; }
+.prd-record details + details { margin-top: .75rem; }
+.prd-record summary { color: inherit; cursor: pointer; font-size: .95rem; font-weight: 600; }
+.prd-record details[open] > summary { margin-bottom: .65rem; color: var(--accent); }
+.prd-record .reading-text p { line-height: inherit; }

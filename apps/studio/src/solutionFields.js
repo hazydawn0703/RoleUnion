@@ -49,20 +49,6 @@ export function draftInput(fields) {
   return { opportunities };
 }
 
-// Keep polling from replacing edits. Approval always refers to the last reviewed version.
-export function trackDecisionEdit(control) {
-  const card = control.closest('.decision-card');
-  if (!card) return;
-  const changed = control.type === 'checkbox' ? control.checked !== control.defaultChecked : control.value !== control.defaultValue;
-  control.toggleAttribute('data-edited', changed);
-  const warning = card.querySelector('[data-edit-warning]');
-  if (!warning) return;
-  const unsaved = !!card.querySelector('.decision-editor [data-edited]');
-  warning.hidden = !unsaved;
-  card.querySelector('[data-review-label]').textContent = unsaved ? '改动待评审' : '可采纳';
-  card.querySelector('[data-accept]').disabled = unsaved;
-}
-
 // An unanswered suggestion is optional. A proposed change to the text still needs a decision.
 export function reviewState(review, questions = [], stale = false) {
   const ai = review?.blockers ?? [];
@@ -145,11 +131,27 @@ function issueText(text) {
     + readingText(split ? text.slice(split[0].length) : text) + '</details>';
 }
 
+let choiceId = 0;
+function decisionFields(decision) {
+  // The decision stays readable in records and exports, with one separator between the two alternatives.
+  const options = decision.replace(/^请负责人选择[：:]\s*/u, '').replace(/。$/u, '').split(/，\s*或/u).map(s => s.trim());
+  const pair = options.length === 2 && options.every(Boolean) && options[0] !== options[1];
+  const name = 'choice-' + ++choiceId;
+  const radio = (label, value) => '<label><input type="radio" name="' + name + '" value="' + escape(value)
+    + '"><span>' + escape(label) + '</span></label>';
+  return '<fieldset class="human-choice" data-choice="' + escape(decision) + '"><legend>需你决定</legend>'
+    + (pair ? options.map(option => radio(option, option)).join('') + radio('其他处理方式', '') : '<p>' + escape(decision) + '</p>')
+    + '<textarea aria-label="填写处理方式" rows="2" maxlength="1500" placeholder="写下你希望如何处理，Agent 会按此修订"'
+    + (pair ? ' hidden' : '') + '></textarea><span class="choice-error" role="alert"></span></fieldset>';
+}
+
 export function recommendationText(item, editable = false) {
   if (!item) return '';
-  return '<p><strong>Agent 建议</strong><span data-recommendation>' + escape(item.recommendation) + '</span></p>'
-    + (item.decision ? '<p class="human-choice"><strong>需你决定</strong><span data-choice>' + escape(item.decision) + '</span></p>' : '')
-    + (editable ? '<button type="button" data-pick aria-pressed="false">采纳建议</button>' : '');
+  const body = '<p><strong>Agent 建议</strong><span data-recommendation>' + escape(item.recommendation) + '</span></p>';
+  if (!editable) return body + (item.decision ? '<p><strong>需你决定</strong>' + escape(item.decision) + '</p>' : '');
+  return body + (item.decision ? decisionFields(item.decision) : '')
+    + '<div class="advice-actions"><button type="button" data-pick aria-pressed="false">采纳建议</button>'
+    + '<button type="button" data-unpick hidden>撤销采纳</button></div>';
 }
 
 export function reviewChecklist(state, { editable = false, requireDiscussion = false } = {}) {
@@ -158,57 +160,33 @@ export function reviewChecklist(state, { editable = false, requireDiscussion = f
   const counts = [ai.length && 'AI 评审 ' + ai.length, blocking.length && '团队讨论 ' + blocking.length].filter(Boolean);
   const first = requireDiscussion && blocking.length > 0;
   const hasAdvice = state.recommendations?.length === ai.length;
-  const items = ai.map(text => ({ text, source: 'AI 评审', action: first ? '先处理讨论' : '手动修订', jump: first ? 'discussion' : 'revise' }))
+  const items = ai.map(text => ({ text, source: 'AI 评审' }))
     .concat(blocking.map(q => ({ text:q.text, source: q.answer ? '待确认修订' : '团队提问', id:q.id,
-      action: q.answer ? '确认修订' : '答复问题', jump:'discussion' })));
+      action: q.answer ? '确认修订' : '答复问题' })));
   return '<section class="review-check" data-review-target="checklist" tabindex="-1">'
     + '<header><h4>采纳前需解决 · ' + total + ' 项</h4><span>' + counts.join('　·　') + '</span></header>'
     + (editable && ai.length && !first ? '<div class="agent-offer">'
       + '<button type="button" class="primary" data-apply-advice' + (hasAdvice ? '' : ' hidden') + '>采纳全部建议</button>'
       + '<button class="' + (hasAdvice ? '' : 'primary') + '" type="button" data-suggest>'
-      + (hasAdvice ? '生成修订稿' : '生成修订建议与草稿') + '</button>'
-      + '<span role="status">' + (hasAdvice ? '可逐项选择。写入草稿后仍可编辑，保存后重新评审。'
-        : 'Agent 一次处理 ' + ai.length + ' 项，预览不会改动原稿。') + '</span></div>' : '')
+      + (hasAdvice ? '预览修订稿' : '生成修订建议') + '</button>'
+      + '<span role="status">' + (hasAdvice ? '可逐项采纳后一起写入。采纳全部会直接生成草稿，不会保存。'
+        : 'Agent 将为 ' + ai.length + ' 项评审问题提供建议，原稿不变。') + '</span></div>' : '')
     + '<ol>' + items.map((item, i) =>
       '<li><span class="issue-index" aria-hidden="true">' + (i+1) + '</span><div class="issue-copy">'
       + (counts.length > 1 ? '<small>' + item.source + '</small>' : '') + issueText(item.text)
       + (i < ai.length ? '<div class="agent-advice">' + recommendationText(state.recommendations?.[i], editable && !first) + '</div>' : '') + '</div>'
-      + (editable ? '<button type="button" data-review-jump="' + item.jump + '"'
-        + (item.id ? ' data-question-id="' + escape(item.id) + '"' : '') + '>' + item.action + '</button>' : '') + '</li>').join('')
+      + (editable && item.action ? '<button type="button" data-review-jump="discussion" data-question-id="'
+        + escape(item.id) + '">' + item.action + '</button>' : '') + '</li>').join('')
     + '</ol>' + (!editable ? '<p>请联系项目编辑者处理。</p>' : blocking.length ? '<p>请答复团队提问，并确认待处理的修订。</p>' : '')
     + '</section>';
 }
 
-// Keep the affected issue visible next to the editor. Never write into the user's draft.
-export function jumpToReview(control) {
-  const button = control.closest('[data-review-jump]');
-  if (!button) return;
-  const card = button.closest('.decision-card');
-  const { reviewJump, questionId } = button.dataset;
-  const section = card.querySelector('[data-review-target="' + reviewJump + '"]');
+export function jumpToReview(button) {
+  const section = button.closest('.decision-card').querySelector('[data-review-target="discussion"]');
   if (!section) return;
   if (section.matches('details')) section.open = true;
-  const target = (questionId && [...section.querySelectorAll('[data-review-question]')].find(el => el.dataset.reviewQuestion === questionId)) || section;
-  if (reviewJump === 'revise') {
-    const issue = button.closest('li');
-    const context = document.createElement('div');
-    context.className = 'review-context';
-    const title = document.createElement('strong');
-    title.textContent = '正在处理第 ' + issue.querySelector('.issue-index').textContent + ' 项';
-    const copy = issue.querySelector('.issue-copy').cloneNode(true);
-    copy.querySelector('small')?.remove();
-    copy.querySelectorAll('button').forEach(b => b.remove());
-    const detail = copy.querySelector('details');
-    if (detail) detail.open = true;
-    const back = document.createElement('button');
-    back.type = 'button';
-    back.dataset.reviewJump = 'checklist';
-    back.textContent = '查看全部问题';
-    context.append(title, back, copy);
-    section.querySelector('.review-context')?.remove();
-    section.querySelector('form').before(context);
-  }
-  const field = reviewJump !== 'checklist' && target.querySelector('textarea:not([readonly]):not([name="title"]), button[type="submit"], button[value="apply"]');
+  const target = [...section.querySelectorAll('[data-review-question]')].find(el => el.dataset.reviewQuestion === button.dataset.questionId) ?? section;
+  const field = target.querySelector('textarea:not([readonly]), button[type="submit"], button[value="apply"]');
   const focus = field && field.getClientRects().length ? field : target;
   if (focus === target) target.tabIndex = -1;
   focus.focus({ preventScroll:true });

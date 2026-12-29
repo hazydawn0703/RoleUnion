@@ -1,7 +1,7 @@
 import { feedbackControls, feedbackFilters, feedbackInput, filterView, quickViews } from './feedbackControls.js';
 import { mountTrace } from './tracePanel.js';
-import { decisionBrief, readingText, reviewChecklist, reviewState, solutionSummary, trackDecisionEdit } from './solutionFields.js';
-import { decisionPanel, handleReviewClick, productResults, withPrdReview } from './prdActions.js';
+import { decisionBrief, readingText, reviewChecklist, reviewState, solutionSummary } from './solutionFields.js';
+import { decisionPanel, handleReviewClick, productResults, trackDecisionEdit, withPrdReview } from './prdActions.js';
 import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
 
 import { invitation, settings } from './workspaceSettings.js';
@@ -489,21 +489,12 @@ async function openProject(path, installUrl) {
   const reading = text => el('div', { innerHTML: readingText(text) });
   function discussion(draftId, versionId, questions = [], pending) {
     const ref = { draftId, versionId };
-    const ask = pending && project.permissions.includes('project.deliver');
     const answer = pending && project.permissions.includes('project.write');
-    return [
-      ...questions.map(q => el('section', { className: 'panel', 'data-review-question': q.id },
-        identity(q.kind === 'blocking' ? '阻塞问题' : '建议', reading(q.text)),
-        q.answer ? identity('答复', reading(q.answer.text)) : answer && submit('答复问题', data =>
-          action('answer-question', { ...ref, question_id: q.id, answer: data.get('answer') }),
-        field('答复', textarea('answer', '', { maxLength: 1500 }))))),
-      ask && details('提出评审问题', submit('提交问题', data =>
-        action('ask-question', { ...ref, ...Object.fromEntries(data) }),
-      field('类型', el('select', { name: 'kind' }, el('option', { value: 'blocking' }, '阻塞评审'), el('option', { value: 'suggestion' }, '建议'))),
-      field('对应章节', el('select', { name: 'section' }, el('option', { value: 'general' }, '整体'),
-        el('option', { value: 'target_behavior' }, '目标行为'), el('option', { value: 'acceptance' }, '验收条件'))),
-      field('问题', textarea('question', '', { maxLength: 1500 })))),
-    ];
+    return questions.map(q => el('section', { className: 'panel', 'data-review-question': q.id },
+      identity(q.kind === 'blocking' ? '阻塞问题' : '建议', reading(q.text)),
+      q.answer ? identity('答复', reading(q.answer.text)) : answer && submit('答复问题', data =>
+        action('answer-question', { ...ref, question_id: q.id, answer: data.get('answer') }),
+      field('答复', textarea('answer', '', { maxLength: 1500 })))));
   }
 
   function repairControls(draft, version) {
@@ -610,6 +601,7 @@ async function openProject(path, installUrl) {
     const provenance = details('规划与代码证据 · ' + (version.context.sha?.slice(0, 8) || '未关联仓库'),
       !draft.repair && goals, version.context.parts.map(item =>
       el('div', { className: 'evidence' }, el('strong', {}, item.part.title), identity('规划判断', item.planning.reason),
+        !draft.repair && item.part.change && identity('具体改动', reading(item.part.change)),
         identity('影响范围与发生频率', (item.assessment?.impact.description || '待补充') + ' · ' + (item.assessment?.frequency.description || '待补充')),
         muted('优先级：' + (item.priorityScore == null ? '待补充' : item.priorityScore + '/100')),
         item.raw.map(quote => el('blockquote', {}, quote)), planEvidence(project, item.planning),
@@ -620,25 +612,27 @@ async function openProject(path, installUrl) {
     const product = pending && !draft.repair && !draft.supersededBy;
     const updating = product && updatingDraft(version);
     const state = product && !updating ? reviewState(version.review, draft.questions, version.stale) : null;
+    const recordKey = 'prd:' + draft.id + ':' + version.id;
+    const links = draft.repair ? [] : version.context.opportunities.filter(scope => project.opportunities.some(o => o.id === scope.id))
+      .map(scope => button('查看机会 · ' + scope.title, () => navigate('planning', scope.id)));
     const header = [
       el('div', { className: 'card-heading' }, el('h2', {}, version.sections.title),
         badge(state?.ready ? el('span', { 'data-review-label': true }, state.label) : draftStatus(draft, version),
           decision?.verdict || (state?.ready ? 'accepted' : 'review'))),
-      row(traceLink('prd:'+draft.id+':'+version.id), muted(new Set(version.context.parts.map(p => p.needId)).size + ' 条原始反馈')),
+      row(traceLink(recordKey), muted(new Set(version.context.parts.map(p => p.needId)).size + ' 条原始反馈'), links),
     ];
     const explanation = decision && identity('决策说明', decision.reason);
     let content;
     if (draft.repair) {
       content = [identity('既有行为依据', version.rationale), goals, explanation, body, provenance];
     } else {
-      const article = details('PRD 正文', el('article', { className: 'prd-document' }, body));
-      article.open = !product || state?.ready;
+      const article = el('article', { className: 'prd-document' }, body);
       const brief = el('div', { className: 'decision-brief', innerHTML: decisionBrief(version.context.opportunities,
         version.review, { history: !state || state.stale }) });
-      const links = version.context.opportunities.filter(scope => project.opportunities.some(o => o.id === scope.id))
-        .map(scope => button('查看机会 · ' + scope.title, () => navigate('planning', scope.id)));
-      if (links.length) provenance.append(row(links));
-      content = [explanation, el('div', { className: 'prd-reading' }, article, brief, provenance)];
+      const record = el('template', { 'data-trace-detail': recordKey });
+      record.content.append(el('div', { className: 'prd-record' }, article,
+        version.rationale && identity('投入理由', reading(version.rationale)), brief, provenance));
+      content = [explanation, (!state || state.stale) && article.cloneNode(true), record];
     }
     return [
       block(el('div', { className: 'form-grid' }, field('PRD 草案', picker), field('版本', versions))),
