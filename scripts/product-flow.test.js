@@ -223,9 +223,15 @@ function fakeModel(state) {
     } else if (task === 'prd-review') {
       assert(data.solutions.length && data.needs.length);
       assert(!JSON.stringify(data).includes('gross_total'));
-      output = {summary:'Covers the reported scenarios',risks:'Check permissions',blockers:state.reviewIssues ?? []};
+      state.reviewInput = data;
+      const blockers = (state.reviewIssues ?? []).map(issue => ({
+        id:'', basis:'scope', reason:'Missing acceptance rule', quote:'', ...issue,
+      }));
+      const resolved = data.boundary.open.filter(i => !blockers.some(item => item.id === i.id))
+        .map(({ id }) => ({ id, reason:'The decision is reflected in the draft.' }));
+      output = {summary:'Covers the reported scenarios',risks:'Check permissions',blockers,resolved,suggestions:[],followUps:[]};
     } else if (task === 'review-revision') {
-      assert.deepEqual(Object.keys(data).sort(), ['blockers','evidence','needs','recommendations','sections','solutions']);
+      assert.deepEqual(Object.keys(data).sort(), ['blockers','boundary','evidence','needs','recommendations','sections','solutions']);
       assert(data.solutions.length && data.needs.length && data.evidence.current.length);
       assert(!JSON.stringify(data).includes('gross_total'));
       state.revisionInput = data;
@@ -234,6 +240,7 @@ function fakeModel(state) {
       output = { recommendations: data.recommendations.map(r=>({recommendation:r.answer || r.recommendation,options:[]})), approved: true,
         sections: { ...data.sections, scope: answer || 'Show fees for finance', acceptance: 'Unconfirmed replacement' } };
     } else if (task === 'draft') {
+      state.draftInput = data;
       assert(data.opportunities.every(o=>o.solutions.length));
       assert(data.parts[0].planning.evidence.length);
       assert(data.unresolved.length || data.parts.every(part => part.current === '待核实'));
@@ -714,7 +721,10 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       {recommendation:'List fees separately.\r\nKeep audit records.',decision:''},
       {recommendation:'Limit exports to finance.',decision:'请负责人选择：Finance only，或All teams。'},
     ]);
-    delete state.reviewIssues;
+    assert.equal(original.review.scope.round,1);
+    assert.deepEqual(original.review.scope.changes,['Fees']);
+    assert.deepEqual(original.review.scope.open.map(i => i.id),['R1','R2']);
+    state.reviewIssues = [{...state.reviewIssues[0],id:'R1'}];
     const targetDraft = decisionFor(proposal);
     await memberAction(viewer,'suggest-revision',targetDraft,403);
     await act('suggest-revision',decisionFor(joined.drafts[0]),409);
@@ -744,15 +754,43 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal(afterSuggestion.revision,beforeSuggestion.revision);
     assert.deepEqual(afterSuggestion.drafts,beforeSuggestion.drafts);
     await act('decide-draft',{...targetDraft,verdict:'accepted'},409);
-    const edited = await act('edit-draft', { ...targetDraft, sections: { ...suggestion.sections, acceptance:'Unconfirmed edit' } });
+    const revisionBody = { ...targetDraft, sections: { ...suggestion.sections, acceptance:'Unconfirmed edit' } };
+    await act('edit-draft', { ...revisionBody, selection:[fees] },422);
+    const edited = await memberAction(editor,'edit-draft', { ...revisionBody, selection:[selected,fees] });
     assert.equal(state.calls.at(-1),'prd-review');
+    assert.deepEqual(state.reviewInput.before,{scope:original.sections.scope});
+    assert.deepEqual(state.reviewInput.boundary.decisions,state.revisionInput.boundary.decisions);
+    assert.deepEqual(state.reviewInput.boundary.decisions,[{id:'R2',problem:'Unclear export scope',answer:'All teams'}]);
+    assert.deepEqual(state.reviewInput.applied.map(i=>i.id),['R1','R2']);
     await act('suggest-revision',targetDraft,409);
-    await act('suggest-revision',{draftId:draft.id,versionId:edited.versionId},409);
+    const repeated = await act('prepare-draft',await selection(1));
+    assert.equal(state.reviewInput.boundary.scopeChanged,false);
+    assert.deepEqual(state.draftInput.decisions,state.reviewInput.boundary.decisions);
+    const current = (await get()).drafts.find(item => item.id === draft.id).versions.at(-1);
+    assert.equal(current.review.scope.open[0].escalated,true);
+    const arbitration = {draftId:draft.id,versionId:repeated.versionId,
+      selection:[{index:0,...current.review.recommendations[0],answer:'Separate fees in each row.'}]};
+    const overrides = [{id:'R2',answer:'Only finance'}];
+    for (const command of ['suggest-revision','edit-draft']) {
+      await memberAction(editor,command,{...arbitration,sections:suggestion.sections},403);
+      await memberAction(editor,command,{draftId:draft.id,versionId:repeated.versionId,overrides,sections:suggestion.sections},403);
+    }
+    const resolvedDraft = await act('suggest-revision',{...arbitration,overrides});
+    assert.equal(state.revisionInput.boundary.decisions.find(i=>i.id==='R2').answer,'Only finance');
+    const settled = await act('edit-draft',{...arbitration,overrides,sections:resolvedDraft.sections});
+    await act('suggest-revision',{draftId:draft.id,versionId:settled.versionId},409);
+    delete state.reviewIssues;
     const regenerated = await act('prepare-draft',await selection(0));
+    assert.equal(state.reviewInput.boundary.scopeChanged,true);
+    assert.deepEqual(state.reviewInput.boundary.changes,['Refunds']);
+    assert.deepEqual(state.draftInput.decisions,state.reviewInput.boundary.decisions);
     const versions = (await get()).drafts.find(item => item.id === draft.id).versions;
-    assert.equal(versions.length,3);
+    assert.equal(versions.length,5);
     assert.equal(versions[1].sections.scope,suggestion.sections.scope);
-    assert.deepEqual(versions[1].review.recommendations,[]);
+    assert.equal(versions[1].review.scope.resolved,1);
+    assert.equal(versions[1].review.scope.decisions[0].answer,'All teams');
+    assert.equal(versions[3].review.scope.decisions.find(i=>i.id==='R2').answer,'Only finance');
+    assert.deepEqual(versions[3].review.recommendations,[]);
     for (const version of versions) {
       assert(version.sections.acceptance.includes(refundCriterion.scenario));
       assert(version.sections.acceptance.includes(refundCriterion.expectedResult));
@@ -849,9 +887,10 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     cookie = await login('owner');
     const restored = await get();
     const savedDraft = restored.drafts.find(d => d.id===draft.id);
-    assert.equal(savedDraft.versions.length,3);
+    assert.equal(savedDraft.versions.length,5);
     assert.equal(savedDraft.decisions.at(-1).verdict, 'accepted');
-    assert.equal(savedDraft.versions[2].context.sha, 'a'.repeat(40));
+    assert.equal(savedDraft.versions.at(-1).context.sha, 'a'.repeat(40));
+    assert.deepEqual(savedDraft.versions.at(-1).review.scope.decisions,combinedVersion.review.scope.decisions);
     state.policy = repoPolicy + '\nNew roadmap.';
     state.blocked = true;
     await act('process', { needId: first.id });

@@ -1,7 +1,7 @@
 import { feedbackControls, feedbackFilters, feedbackInput, filterView, quickViews } from './feedbackControls.js';
 import { mountTrace } from './tracePanel.js';
 import { decisionBrief, readingText, reviewChecklist, reviewState, solutionSummary } from './solutionFields.js';
-import { decisionPanel, handleReviewClick, productResults, trackDecisionEdit, withPrdReview } from './prdActions.js';
+import { decisionChanges, decisionPanel, handleReviewClick, productResults, trackDecisionEdit, withPrdReview } from './prdActions.js';
 import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
 
 import { invitation, settings } from './workspaceSettings.js';
@@ -514,7 +514,7 @@ async function openProject(path, installUrl) {
       () => action(...args)), opportunities, state.stale ? {} : { adjust: scopes });
     if (state.stale) return prepare || button('查看产品机会', () => navigate('planning'));
     const save = data => withPrdReview(revise.querySelector('button[type=submit]'), () => action('edit-draft', {
-      draftId: draft.id, versionId: version.id, sections: Object.fromEntries(data),
+      draftId: draft.id, versionId: version.id, sections: Object.fromEntries(data), ...decisionChanges(revise),
     }));
     const revise = details('修订 PRD 正文', submit('保存新版本并重新评审', save, Object.entries(sections).map(([key, label]) =>
       field(key === 'acceptance' ? '验收条件（来自原始反馈，只读）' : label, textarea(key, version.sections[key], {
@@ -638,12 +638,14 @@ async function openProject(path, installUrl) {
       block(el('div', { className: 'form-grid' }, field('PRD 草案', picker), field('版本', versions))),
       state ? el('section', {
         className: 'panel decision-card', oninput: event => trackDecisionEdit(event.target),
-        onclick: event => handleReviewClick(event.target, (form, selection) =>
-          api(path + '/suggest-revision', { draftId: draft.id, versionId: version.id, selection }),
-          (_form, sections) => action('edit-draft', { draftId: draft.id, versionId: version.id, sections })),
+        onclick: event => handleReviewClick(event.target, (_form, changes) =>
+          api(path + '/suggest-revision', { draftId: draft.id, versionId: version.id, ...changes }),
+          (_form, sections, _reason, changes) => action('edit-draft', { draftId: draft.id, versionId: version.id, sections, ...changes })),
       }, header,
       state.stale ? el('p', { className: 'review-alert' }, state.reason)
-        : !state.ready && el('div', { innerHTML: reviewChecklist(state, { editable: true }) }),
+        : (!state.ready || state.scope) && el('div', { innerHTML: reviewChecklist(state, {
+          editable: true, manager: project.permissions.includes('member.manage'),
+        }) }),
       decisionEditor(draft, version, state), teamDiscussion(draft, version, state), content,
       !state.stale && decisionControls(draft, version, state))
       : block(header, updating && el('p', { role: 'status' }, '正在核对最新反馈，完成后会自动更新此页。'), content,

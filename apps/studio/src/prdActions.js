@@ -58,6 +58,20 @@ export function trackDecisionEdit(control) {
   if (!card) return;
   const changed = control.matches('[type=checkbox],[type=radio]') ? control.checked !== control.defaultChecked : control.value !== control.defaultValue;
   control.toggleAttribute('data-edited', changed);
+  const decision = control.closest('[data-decision-id]');
+  if (decision) {
+    const field = decision.querySelector('[data-decision-answer]');
+    if (control.hasAttribute('data-change-decision')) {
+      field.readOnly = !control.checked;
+      if (control.checked) field.focus();
+      else {
+        field.value = field.defaultValue;
+        field.removeAttribute('data-edited');
+      }
+    }
+    const list = card.querySelector('.review-check');
+    if (list && pending.delete(list)) refreshAdvice(list);
+  }
   const choice = control.closest('[data-choice]');
   if (choice) {
     if (choice.disabled) return;
@@ -71,10 +85,26 @@ export function trackDecisionEdit(control) {
   }
   const warning = card.querySelector('[data-edit-warning]');
   if (!warning) return;
-  const unsaved = !!card.querySelector('.decision-editor [data-edited]');
+  const unsaved = !!card.querySelector('.decision-editor [data-edited], [data-change-decision]:checked');
   warning.hidden = !unsaved;
   card.querySelector('[data-review-label]').textContent = unsaved ? '改动待评审' : '可采纳';
   card.querySelector('[data-accept]').disabled = unsaved;
+}
+
+export function decisionChanges(control) {
+  const card = control.closest('.decision-card');
+  const overrides = [...card.querySelectorAll('[data-change-decision]:checked')].map(check => {
+    const row = check.closest('[data-decision-id]');
+    const field = row.querySelector('[data-decision-answer]');
+    const answer = field.value.trim();
+    if (!answer || answer === field.defaultValue.trim()) {
+      row.closest('details').open = true;
+      field.focus();
+      throw Error('请填写新的决定，或取消勾选「修改此决定」。');
+    }
+    return {id:row.dataset.decisionId, answer};
+  });
+  return overrides.length ? {overrides} : {};
 }
 
 function adviceItems(list) {
@@ -167,6 +197,7 @@ async function suggest(button, generate, save) {
   const progress = write ? '正在写入修订稿…' : '正在生成建议…';
   status.textContent = write ? '将全部建议写入同一版本，完成后自动保存并重新评审。' : 'Agent 正在逐项生成建议。';
   try {
+    const changes = write ? decisionChanges(form) : {};
     await withPrdLock(button, progress, async showReview => {
       if (!write) {
         const result = await generate(form);
@@ -179,9 +210,9 @@ async function suggest(button, generate, save) {
         refreshAdvice(list);
         return;
       }
-      const selection = items.map(i => i.data);
+      changes.selection = items.map(i => i.data);
       if (!pending.has(list)) {
-        const result = await generate(form, selection);
+        const result = await generate(form, changes);
         if (!list.isConnected) return;
         const sections = Object.fromEntries(original.map(({name, value, readOnly}) =>
           [name, readOnly ? value : result.sections[name]]));
@@ -189,10 +220,10 @@ async function suggest(button, generate, save) {
             !original.some(({name, value}) => sections[name] !== value)) throw Error('未生成有效修订，请重试。');
         pending.set(list, sections);
       }
-      const summary = '按已确认的 ' + selection.length + ' 项建议统一修订。';
-      const details = selection.map(i => i.answer || i.recommendation).join('；');
+      const summary = '按已确认的 ' + changes.selection.length + ' 项建议统一修订。';
+      const details = changes.selection.map(i => i.answer || i.recommendation).join('；');
       showReview();
-      await save(form, pending.get(list), (summary + details).length <= 1500 ? summary + details : summary);
+      await save(form, pending.get(list), (summary + details).length <= 1500 ? summary + details : summary, changes);
       pending.delete(list);
     });
   } catch (error) {

@@ -241,6 +241,7 @@ test('proposal refresh preserves human scope, review failures never invest, and 
   const owner = {id:'owner'}, project = randomUUID();
   let failReview = true;
   let matchPeers = true;
+  let reviewInput;
   const analysis = {
     classify: async () => ({verdict:'accepted',reason:'Matches strategy',evidence:[]}),
     matchGoals: async ({need,peers}) => ({
@@ -259,8 +260,9 @@ test('proposal refresh preserves human scope, review failures never invest, and 
       solutions:['Hide','Remove'].map(title=>({title,changes:['Confirm','Log'],benefit:'Less clutter',costRisk:'Storage'}))}),
     draft:async()=>({title:'Uploads',problem:'Mistakes',userScenarios:'Remove',currentBehavior:'Cannot',
       desiredBehavior:'Remove',scope:'One item',openQuestions:''}),
-    reviewDraft:async()=>{
+    reviewDraft:async data=>{
       if (failReview) throw Error('unavailable');
+      reviewInput = data;
       return {summary:'Reviewed',risks:'Check',blockers:[]};
     },
   };
@@ -290,16 +292,22 @@ test('proposal refresh preserves human scope, review failures never invest, and 
   const [o]=(await wait()).opportunities;
   const selected=[o.solutions[1].id+':0'];
   await action('prepare-draft',{opportunities:[{opportunityId:o.id,revision:o.revision,selected}]});
+  assert.equal(reviewInput.scopeChanged,true);
+  assert.equal(reviewInput.previous.sections.scope,'One item');
   const adjusted = ref(get().drafts[0]);
   const grouped=await submit('Second');
   assert.equal(grouped.drafts.length,1);
   const proposal=grouped.drafts[0];
+  assert.equal(reviewInput.scopeChanged,true);
+  assert.equal(reviewInput.needs.length,2);
+  assert.deepEqual(reviewInput.previous.sections,proposal.versions.at(-2).sections);
   assert.equal(proposal.versions.at(-1).context.parts.length,2);
   assert.deepEqual(proposal.versions.at(-1).context.opportunities[0].selected,selected);
   await assert.rejects(action('decide-draft',{...adjusted,verdict:'accepted'}),{status:409});
   await action('decide-draft',{...ref(proposal),verdict:'accepted'});
   const extra=await submit('Third');
   const latest=extra.drafts.at(-1);
+  assert.equal(reviewInput.previous,undefined);
   assert.equal(extra.drafts.length,2);
   assert.deepEqual(latest.versions.at(-1).context.parts.map(p=>p.problem),['Third']);
   assert.equal(extra.drafts[0].versions.length,proposal.versions.length);
@@ -316,7 +324,10 @@ test('proposal refresh preserves human scope, review failures never invest, and 
   assert.equal(projects.engineeringTasks(owner,project).tasks.at(-1).kind,'reproduce');
   const more=await submit('Fourth');
   const fourth = more.drafts.at(-1);
+  await assert.rejects(action('edit-draft',{...ref(fourth),sections:fourth.versions.at(-1).sections}),{status:409});
   const edit = await action('edit-draft',{...ref(fourth),sections:{...fourth.versions.at(-1).sections,scope:'Human scope'}});
+  assert.deepEqual(reviewInput.previous.review,fourth.versions.at(-1).review);
+  assert.deepEqual(reviewInput.previous.sections,fourth.versions.at(-1).sections);
   const changed=await submit('Fifth');
   const retained=changed.drafts.at(-1).versions.at(-1);
   assert.equal(retained.id,edit.versionId);

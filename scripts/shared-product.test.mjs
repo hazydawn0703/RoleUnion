@@ -42,7 +42,8 @@ test('recommendations and reviews leave the opportunity uncommitted until an exa
     assert.equal(task, 'prd-review');
     assert.equal(data.sections.title, report.title);
     return { summary: '缺少恢复验收', risks: '统计依据待确认',
-      blockers: [{problem:'补充验收',recommendation:'验证历史月份快照保持原值',
+      resolved:[],suggestions:[],followUps:[],
+      blockers: [{id:'',basis:'scope',quote:'',reason:'缺少统计验收',problem:'补充验收',recommendation:'验证历史月份快照保持原值',
         options:['保留快照以便对账。','重算历史以统一口径']}], approved: true };
   }, { sections: { title: report.title }, solutions: scope.solutions, needs: [report.title], evidence: [] });
   assert.equal(review.approved, undefined);
@@ -202,7 +203,8 @@ test('both review and revision require either no decision or two distinct, unamb
   const input = {sections:{title:'历史统计'},blockers:['确认统计方式']};
   const generate = options => () => ({
     summary:'验收不明确', risks:'历史口径会变化',
-    blockers:[{problem:input.blockers[0], recommendation:'重算', options}],
+    resolved:[],suggestions:[],followUps:[],
+    blockers:[{id:'',basis:'scope',quote:'',reason:'历史统计有冲突',problem:input.blockers[0], recommendation:'重算', options}],
     sections:input.sections, recommendations:[{recommendation:'重算', options}],
   });
   for (const options of [undefined,['仅一项'],['a','b','c'],['a',' '],['a','a。'],['a，或b','c'],['a','b\nc']]) {
@@ -216,6 +218,129 @@ test('both review and revision require either no decision or two distinct, unamb
   const revised = await suggestRevision(generate([]), {...input,selection}, fields);
   assert.deepEqual(revised.recommendations,[{recommendation:'重算',decision:''}]);
   await assert.rejects(suggestRevision(generate(['重算','不重算']), {...input,selection}, fields), {status:502});
+});
+
+const reviewIssue = (id, problem, extra = {}) => ({
+  id, problem, basis:'scope', reason:'验收仍冲突', quote:'', recommendation:'明确验收', options:[], ...extra,
+});
+function simulateReview(input, blockers, resolved = [], findings = {}) {
+  return reviewDraft(() => ({ summary:'复核完成', risks:'需要验证', blockers, resolved,
+    suggestions:[], followUps:[], ...findings }), input);
+}
+
+test('review carries human choices, accounts for every prior issue and keeps optional findings out of adoption', async () => {
+  const {reviewState, reviewChecklist} = await import('../apps/studio/src/solutionFields.js');
+  const sections = {title:'视频',scope:'删除规则待确认'};
+  const solutions = [{changes:['删除误传视频','更新统计']}];
+  const review = await simulateReview({sections,solutions},[
+    reviewIssue('','允许删除已发布视频吗？',{options:['允许','禁止']}),
+    reviewIssue('','核实统计',{options:['保留快照','重算历史']}),
+  ]);
+  const previous = {sections,review};
+  const selection = review.recommendations.map((r,index) => ({...r,index,answer:['禁止删除已发布视频','按上传月重算历史'][index]}));
+  const input = {sections:{...sections,scope:'禁止删除已发布视频，按上传月重算历史'},solutions,previous,selection};
+  const contrary = await simulateReview(input,[
+    reviewIssue('R1','重新讨论删除范围',{recommendation:'允许删除已发布视频'}),
+    reviewIssue('R2','重新讨论统计方式',{recommendation:'不重算',options:['重算','不重算']}),
+  ]);
+  assert.deepEqual(contrary.recommendations,selection.map(s=>({decision:'',recommendation:s.answer})));
+  const resolved = [{id:'R1',reason:'已禁止删除'},{id:'R2',reason:'明确重算历史'}];
+  await assert.rejects(simulateReview(input,[],resolved.slice(0,1)),{status:502});
+  await assert.rejects(simulateReview(input,[reviewIssue('R1','重问')],resolved),{status:502});
+  await assert.rejects(simulateReview({...input,selection:selection.slice(1)},[],resolved),{status:422});
+  const next = await reviewDraft((task,prompt,data) => {
+    assert.deepEqual(data.before,{scope:sections.scope});
+    assert.equal(data.boundary.round,2);
+    assert.deepEqual(data.boundary.changes,solutions[0].changes);
+    assert.deepEqual(data.boundary.decisions.map(d=>d.answer),selection.map(a=>a.answer));
+    return {summary:'已覆盖',risks:'留意外部依赖',blockers:[reviewIssue('','加导出入口')],
+      resolved,suggestions:[{problem:'更清晰的提示',reason:'减少误解'}],followUps:[{problem:'另立下架',reason:'本期范围外'}]};
+  },input);
+  assert.equal(next.scope.suggestions.length,2);
+  assert.equal(next.scope.followUps.length,1);
+  assert.equal(next.scope.closed.length,2);
+  assert.equal(next.scope.resolved,2);
+  assert.equal(reviewState(next).ready,true);
+  const html = reviewChecklist(reviewState(next), {editable:true,manager:true});
+  assert.match(html,/第 2 轮评审/);
+  assert.match(html,/累计解决 2 项/);
+  assert.match(html,/data-change-decision/);
+  assert.doesNotMatch(html,/class="review-check"|data-write/);
+  assert.doesNotMatch(reviewChecklist(reviewState(next),{editable:true}),/data-change-decision/);
+  const changed = {sections:{...sections,scope:'长视频改用按日统计'},previous:{sections:input.sections,review:next},solutions};
+  const newer = await reviewDraft((task,prompt,data) => {
+    assert.deepEqual(data.boundary.suggestions,next.scope.suggestions);
+    assert.deepEqual(data.boundary.followUps,next.scope.followUps);
+    return {summary:'已覆盖',risks:'待核实',blockers:[],resolved:[],suggestions:[],followUps:data.boundary.followUps};
+  },{...changed,overrides:[{id:'R2',answer:'长视频改用按日统计'}]});
+  assert.deepEqual(newer.scope.followUps,next.scope.followUps);
+  assert.equal(newer.scope.decisions[1].answer,'长视频改用按日统计');
+  assert.equal(next.scope.decisions[1].answer,'按上传月重算历史');
+  await assert.rejects(simulateReview({...changed,overrides:[{id:'R9',answer:'覆盖'}]},[]),{status:422});
+});
+
+test('incremental review admits grounded changes and new evidence, never an unsupported reopening', async () => {
+  const sections = {title:'记录',scope:'记录审批人'};
+  const needs = [{problem:'不改变审批历史'}];
+  const first = await simulateReview({sections,needs}, [reviewIssue('','审批记录')]);
+  const prior = await simulateReview({sections,previous:{sections,review:first}},[],[{id:'R1',reason:'已记录'}]);
+  const input = {sections:{...sections,scope:'记录审批人，允许匿名提交'},previous:{sections,review:prior}};
+  const repeated = await simulateReview(input,[reviewIssue('R1','补充审批记录',{basis:'change',quote:'记录审批人'})]);
+  assert.equal(repeated.scope.open.length,0);
+  assert.equal(repeated.scope.closed.length,1);
+  const reopened = await simulateReview(input,[
+    reviewIssue('R1','审批人身份不明',{basis:'change',quote:'允许匿名提交'}),
+    reviewIssue('','扩大到其他团队'),
+    reviewIssue('','上传后允许匿名变更',{basis:'critical',quote:'允许匿名提交'}),
+  ]);
+  assert.equal(reopened.scope.added,1);
+  assert.equal(reopened.scope.reopened,1);
+  assert.deepEqual(reopened.scope.open.map(item=>item.id),['R1','R2']);
+  assert.deepEqual(reopened.scope.closed,[]);
+  const missedRisk = await simulateReview(input,[
+    reviewIssue('R1','此前未识别的重大风险',{basis:'critical',quote:'记录审批人'}),
+  ]);
+  assert.equal(missedRisk.scope.reopened,1);
+  assert.equal(missedRisk.scope.open[0].critical,true);
+  const evidenceIssue = reviewIssue('','变更',{basis:'evidence',quote:'需补录授权'});
+  const withEvidence = {...input,evidence:[{current:'需补录授权'}]};
+  assert.equal((await simulateReview(withEvidence,[evidenceIssue])).blockers.length,0);
+  assert.equal((await simulateReview({...withEvidence,scopeChanged:true},[evidenceIssue])).blockers.length,1);
+  const unrelated = {...input,needs,scopeChanged:true,solutions:[{changes:['改按钮颜色']}]};
+  const oldQuote = {...evidenceIssue,id:'R1',quote:'不改变审批历史'};
+  assert.equal((await simulateReview(unrelated,[oldQuote])).scope.reopened,0);
+  assert.equal((await simulateReview(unrelated,[{...oldQuote,quote:'改按钮颜色'}])).scope.reopened,1);
+  const fieldName = {...evidenceIssue,quote:'current'};
+  assert.equal((await simulateReview({...withEvidence,scopeChanged:true},[fieldName])).blockers.length,0);
+  await assert.rejects(simulateReview(input,[reviewIssue('R1','凭空重开',{basis:'critical',quote:'未出现的证据'})]),{status:502});
+  await assert.rejects(simulateReview(input,[reviewIssue('R42','无效编号')]),{status:502});
+});
+
+test('persistent disputes require an explicit owner ruling and major risks cannot age out', async () => {
+  const { reviewChecklist, reviewState } = await import('../apps/studio/src/solutionFields.js');
+  const sections = {title:'不可逆删除'};
+  const issues = id => [
+    reviewIssue(id?'R1':'','是否批量删除'),
+    reviewIssue(id?'R2':'','误删不可恢复',{basis:'critical',quote:'不可逆删除',options:['双人确认','限制删除权限']}),
+  ];
+  let review = await simulateReview({sections},issues(false));
+  for (const round of [2,3]) {
+    review = await simulateReview({sections,previous:{review,sections}},issues(true));
+    assert.equal(review.scope.open[0].rounds,round);
+    assert.equal(review.scope.open[0].escalated,round===3);
+  }
+  assert.match(review.recommendations[0].decision,/裁决/);
+  assert.match(review.recommendations[1].decision,/双人确认，或限制删除权限/);
+  const html = reviewChecklist(reviewState(review),{editable:true});
+  assert.match(html,/等待负责人裁决/);
+  assert.doesNotMatch(html,/data-write|data-pick/);
+  const selection = review.recommendations.map((r,index)=>({...r,index,answer:index?'双人确认':'批量删除另立需求'}));
+  const repeated = issues(true);
+  Object.assign(repeated[0],{basis:'change',quote:'不可逆删除'});
+  const result = await simulateReview({sections,previous:{review,sections},selection},repeated);
+  assert.deepEqual(result.blockers,['误删不可恢复']);
+  assert.equal(result.scope.closed[0].id,'R1');
+  assert.equal(reviewState(result).ready,false);
 });
 
 test('revision previews retry a brief upstream rejection once and keep model failures private', async t => {

@@ -5,7 +5,7 @@ import { projectFields, activeProject, deletionMatches, deletionRecord, question
   addQuestion, unresolved, registerRelease, releaseUrl } from './productRules.js';
 import { projectTrace } from './projectTrace.js';
 import { assessReminders, resolveReminder, searchTrace } from './trace.js';
-import { archived, updateOpportunity, opportunityFor, paused, reopenDeferred, revisionSelection } from './portfolio.js';
+import { archived, updateOpportunity, opportunityFor, paused, reopenDeferred, revisionSelection, revisionOverrides } from './portfolio.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { measureAnalysis, measureRepository } from './analysisMetrics.js';
@@ -67,7 +67,8 @@ function editableDraft(project, body) {
   requireThat(!draft.repair, 409, '请退回后重新确认修复范围。');
   requireCurrentEvidence(project, version);
   requireThat(!draft.questions?.some(unresolved), 409, '请先处理阻塞问题和待确认修订。');
-  return { draft, version };
+  const input = { selection: revisionSelection.parse(body.selection), overrides: revisionOverrides.parse(body.overrides) };
+  return { draft, version, input };
 }
 
 function decisionFor(project, need) {
@@ -609,9 +610,13 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         return { id: projectId };
       }
       const delivery = ['start-change', 'refresh-delivery', 'ask-question'].includes(command);
+      const revising = command === 'suggest-revision' || command === 'edit-draft';
       const load = () => {
         const project = accessible(user, projectId, delivery ? 'project.deliver' : 'project.write');
+        const arbitration = revising && (body.overrides?.length || (body.selection &&
+          project.drafts.find(d => d.id === body.draftId)?.versions.at(-1)?.review?.scope?.open.some(i => i.escalated)));
         if (['save-goal', 'review-goal', 'link-goal'].includes(command) ||
+            arbitration ||
             (command === 'decide-draft' && !project.drafts.some(d => d.id === body.draftId && d.repair)) ||
             (command === 'opportunity' && ['move','decide'].includes(body.operation))) {
           workspaces.authorize(user, project.owner, 'member.manage');
@@ -627,10 +632,9 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       }
       if (command === 'suggest-revision') {
         const project = load();
-        const { version } = editableDraft(project, body);
+        const { version, input } = editableDraft(project, body);
         requireThat(version.review.blockers.length, 409, '当前版本没有需要修订的 AI 评审问题。');
-        const selected = revisionSelection.parse(body.selection);
-        const suggestion = await callModel(() => suggestDraftRevision(version, analysis.suggestRevision, selected));
+        const suggestion = await callModel(() => suggestDraftRevision(version, analysis.suggestRevision, input));
         requireThat(load().revision === project.revision, 409, '项目已更新，请刷新后重新获取建议。');
         return suggestion;
       }
@@ -927,8 +931,8 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
             case 'prepare-draft':
               return prepareDraft(project, body.opportunities, user.id, draftTools(project));
             case 'edit-draft': {
-              const { draft, version } = editableDraft(project, body);
-              const next = await reviseDraft(version, body.sections, user.id, review);
+              const { draft, version, input } = editableDraft(project, body);
+              const next = await reviseDraft(version, body.sections, user.id, review, input);
               draft.versions.push(next);
               return { id: draft.id, versionId: next.id };
             }
