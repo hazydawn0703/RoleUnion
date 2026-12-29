@@ -59,7 +59,8 @@ export function reviewState(review, questions = [], stale = false) {
   const label = stale ? '待更新' : total ? '待处理 · ' + total + ' 项' : '可采纳';
   const reason = stale ? '请按最新反馈与规划重新生成并评审。'
     : total ? '还有 ' + total + ' 项未解决，暂时无法采纳。' : '';
-  return { ai, recommendations: review?.recommendations, blocking, suggestions, total, stale, ready: !stale && !total, label, reason };
+  return { ai, recommendations: review?.recommendations, scope: review?.scope,
+    blocking, suggestions, total, stale, ready: !stale && !total, label, reason };
 }
 
 const sentences = new Intl.Segmenter('zh', { granularity:'sentence' });
@@ -158,17 +159,52 @@ export function adviceProgress(count, total) {
   return '已采纳 ' + count + '/' + total + ' 项。' + (count < total ? '请确认全部建议后一次写入。' : '写入后将自动保存新版本并重新评审。');
 }
 
-export function reviewChecklist(state, { editable = false } = {}) {
-  const { ai, blocking, total, stale } = state;
-  if (stale || !total) return '';
+function scopeSummary({ scope, total, ai }, canDecide) {
+  if (!scope) return '';
+  const { round, changes, decisions, open, closed, suggestions, followUps, added, reopened } = scope;
+  const group = (title, rows, render) => rows.length ? '<details><summary>' + title + ' · ' + rows.length
+    + '</summary><ul>' + rows.map(row => '<li>' + render(row) + '</li>').join('') + '</ul></details>' : '';
+  const finding = ({ problem, reason }) => '<strong>' + escape(problem) + '</strong>' + readingText(reason);
+  const decision = ({ id, problem, answer }) => {
+    const revise = canDecide && !open.some(item => item.id === id);
+    return '<div data-decision-id="' + escape(id) + '"><strong>' + escape(problem) + '</strong>' + readingText(answer)
+      + (revise ? '<label><input type="checkbox" data-change-decision>修改此决定</label>'
+        + '<textarea data-decision-answer readonly maxlength="1500" rows="3" aria-label="修改决定 ' + escape(problem) + '">'
+        + escape(answer) + '</textarea><small>请' + (ai.length ? '随整批建议写入，或' : '')
+        + '同步修订正文。保存新版本后生效。</small>' : '') + '</div>';
+  };
+  return '<section class="review-scope" aria-label="评审进度与范围">'
+    + '<div class="review-totals"><strong>第 ' + escape(round) + ' 轮评审</strong>'
+    + '<span>累计解决 ' + closed.length + ' 项</span><b>剩余阻塞 ' + total + ' 项</b>'
+    + '<span>本轮新增 ' + escape(added) + ' 项</span><span>重开 ' + escape(reopened) + ' 项</span></div>'
+    + group('本轮范围', changes, escape) + group('已确认业务决策', decisions, decision)
+    + group('已解决', closed, finding) + group('优化建议', suggestions, finding)
+    + group('后续需求', followUps, finding) + '</section>';
+}
+
+function blockerReason(item) {
+  if (!item) return '';
+  return '<div class="blocker-reason"><strong>' + (item.critical ? '重大风险 · ' : '')
+    + (item.escalated ? '需负责人裁决' : '阻塞依据') + '</strong>'
+    + (item.rounds > 1 ? '<span>已持续 ' + escape(item.rounds) + ' 轮</span>' : '') + escape(item.reason)
+    + (item.quote ? '<q>' + escape(item.quote) + '</q>' : '') + '</div>';
+}
+
+export function reviewChecklist(state, { editable = false, manager = false } = {}) {
+  const { ai, blocking, total, stale, scope } = state;
+  if (stale) return '';
+  const summary = scopeSummary(state, editable && manager && !blocking.length);
+  if (!total) return summary;
+  const waitForOwner = !manager && scope?.open.some(item => item.escalated);
   const counts = [ai.length && 'AI 评审 ' + ai.length, blocking.length && '团队讨论 ' + blocking.length].filter(Boolean);
-  const canSuggest = editable && ai.length && !blocking.length;
+  const canSuggest = editable && ai.length && !blocking.length && !waitForOwner;
   const hasAdvice = state.recommendations?.length === ai.length;
   const items = ai.map(text => ({ text, source: 'AI 评审' }))
     .concat(blocking.map(q => ({ text:q.text, source: q.answer ? '待确认修订' : '团队提问', id:q.id,
       action: q.answer ? '确认修订' : '答复问题' })));
-  return '<section class="review-check" data-review-target="checklist" tabindex="-1">'
+  return summary + '<section class="review-check" data-review-target="checklist" tabindex="-1">'
     + '<header><h4>采纳前需解决 · ' + total + ' 项</h4><span>' + counts.join('　·　') + '</span></header>'
+    + (waitForOwner ? '<p>有问题已连续多轮未解决，整批建议等待负责人裁决。</p>' : '')
     + (canSuggest ? '<div class="agent-offer">'
       + '<button type="button" class="primary" data-apply-advice' + (hasAdvice ? '' : ' hidden') + '>采纳全部建议</button>'
       + '<button type="button" class="primary" data-write disabled' + (hasAdvice ? '' : ' hidden') + '>写入修订稿并复评</button>'
@@ -178,10 +214,12 @@ export function reviewChecklist(state, { editable = false } = {}) {
     + '<ol>' + items.map((item, i) =>
       '<li><span class="issue-index" aria-hidden="true">' + (i+1) + '</span><div class="issue-copy">'
       + (counts.length > 1 ? '<small>' + item.source + '</small>' : '') + issueText(item.text)
-      + (i < ai.length ? '<div class="agent-advice">' + recommendationText(state.recommendations?.[i], canSuggest) + '</div>' : '') + '</div>'
+      + (i < ai.length ? blockerReason(scope?.open[i]) + '<div class="agent-advice">'
+        + recommendationText(state.recommendations?.[i], canSuggest) + '</div>' : '') + '</div>'
       + (editable && item.action ? '<button type="button" data-review-jump="discussion" data-question-id="'
         + escape(item.id) + '">' + item.action + '</button>' : '') + '</li>').join('')
-    + '</ol>' + (!editable ? '<p>请联系项目编辑者处理。</p>' : blocking.length ? '<p>请答复团队提问，并确认待处理的修订。</p>' : '')
+    + '</ol>' + (!editable && !waitForOwner ? '<p>请联系项目编辑者处理。</p>'
+      : editable && blocking.length ? '<p>请答复团队提问，并确认待处理的修订。</p>' : '')
     + '</section>';
 }
 

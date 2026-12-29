@@ -7,6 +7,51 @@
   overflow-wrap: anywhere;
 }
 .decision-card [data-review-target], .decision-card [data-review-question] { scroll-margin-top: 9rem; }
+.decision-card .review-scope {
+  display: flex; flex-wrap: wrap; gap: .25rem 1.1rem;
+  margin-bottom: 1rem; padding: .8rem 1rem; border: 1px solid var(--line);
+  border-radius: 14px; line-height: 1.6; background: color-mix(in srgb, var(--accent) 3%, transparent);
+}
+.review-totals {
+  flex: 1 0 100%; display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem 1rem;
+  font-size: .84rem; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.review-totals strong { color: var(--accent); font-size: .97rem; }
+.review-totals b { color: var(--accent); }
+.review-scope:has(+ .review-check) .review-totals b { color: var(--review-warn); }
+.decision-card .review-scope details { min-width: 0; margin: 0; padding: 0; border: 0; }
+.decision-card .review-scope details[open] { flex-basis: 100%; }
+.decision-card .review-scope summary {
+  color: inherit; font-weight: 550; font-size: .84rem; padding: .28rem 0; width: fit-content;
+}
+.decision-card .review-scope summary::marker { color: var(--muted); }
+.decision-card .review-scope details[open] > summary { color: var(--accent); }
+.decision-card .review-scope details:has([data-edited]) > summary::after {
+  content: " · 未保存"; color: var(--review-warn);
+}
+.decision-card .review-scope details > ul {
+  display: grid; gap: .65rem; padding: .8rem 1rem; list-style: none; margin: .25rem 0 .5rem;
+  border: 1px solid var(--line); border-radius: .7rem; background: var(--white, var(--surface));
+  font-size: .88rem;
+}
+.decision-card .review-scope details > ul > li + li { border-top: 1px solid var(--line); padding-top: .65rem; }
+.review-scope .reading-text { margin-top: .15rem; font-size: .9rem; }
+.decision-card .review-scope label {
+  display: flex; gap: .45rem; align-items: center; width: fit-content;
+  font-size: .85rem; margin-top: .5rem; color: var(--accent); cursor: pointer;
+}
+.decision-card .review-scope input[type=checkbox] {
+  width: 1rem; height: 1rem; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent);
+}
+.decision-card .review-scope textarea {
+  display: block; width: 100%; min-height: 4.5rem; resize: none; margin-top: .45rem;
+  field-sizing: content; max-height: 45vh;
+}
+.decision-card .review-scope small { display: block; color: var(--muted); margin-top: .35rem; }
+.review-scope [data-decision-id]:not(:has(:checked)) > :is(textarea,small) { display: none; }
+.issue-copy .blocker-reason { color: var(--muted); font-size: .85rem; line-height: 1.65; max-width: 44rem; }
+.blocker-reason :is(strong,span) { margin-inline-end: .6em; color: var(--review-warn); }
+.blocker-reason q { display: block; margin-top: .3rem; padding-left: .6rem; border-left: 2px solid var(--review-line); }
 .decision-card .review-check {
   border: 1px solid var(--review-line);
   border-radius: 14px;
@@ -42,7 +87,7 @@
   cursor: progress;
 }
 .decision-card[aria-busy=true] button { cursor: progress; }
-.decision-card:has(.review-progress) :is(.approval-note, [data-edit-warning]) { display: none; }
+.decision-card:has(.review-progress) :is(.approval-note, [data-edit-warning], .review-scope) { display: none; }
 .decision-card .review-check:has(> .review-progress) { border-color: var(--line); }
 .decision-card .review-progress {
   display: grid; justify-items: center; gap: .45rem; text-align: center;
@@ -138,6 +183,10 @@
 .decision-brief ul { padding-inline-start: 1.25rem; }
 .decision-brief .proposal-scope > div { border-top: 1px solid var(--line); padding-top: .7rem; margin-top: .7rem; }
 @container (max-width: 32rem) {
+  .decision-card .review-scope { gap: .2rem .7rem; padding: .75rem; }
+  .review-totals strong { flex-basis: 100%; }
+  .review-totals :is(span,b) { flex: 1 0 calc(50% - .5rem); }
+  .decision-card .review-scope details > ul { padding: .65rem; }
   .decision-card .agent-offer { margin-inline: .75rem; }
   .review-check > ol { padding-inline: .75rem; }
   .review-check > ol > li { grid-template-columns: auto minmax(0,1fr); gap: .45rem; }

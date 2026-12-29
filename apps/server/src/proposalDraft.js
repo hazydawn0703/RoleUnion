@@ -95,15 +95,17 @@ function revisedSections(version, input) {
   return draftSections.parse({ ...input, acceptance: version.sections.acceptance });
 }
 
-export async function suggestDraftRevision(version, suggest, selected) {
-  const { blockers, recommendations } = version.review;
-  const result = await suggest({ ...reviewInput(version.context, version.sections), blockers, recommendations, selection: selected });
+export async function suggestDraftRevision(version, suggest, { selection, overrides }) {
+  const { blockers, recommendations, scope } = version.review;
+  const result = await suggest({ ...reviewInput(version.context, version.sections), blockers, recommendations, scope, selection, overrides });
   return { recommendations: result.recommendations, sections: revisedSections(version, result.sections) };
 }
 
-export async function reviseDraft(version, input, by, review) {
+export async function reviseDraft(version, input, by, review, { selection, overrides }) {
   const sections = revisedSections(version, input);
-  const result = await review(reviewInput(version.context, sections));
+  requireThat(Object.keys(sections).some(key => sections[key] !== version.sections[key]), 409, '请先修改 PRD 正文。');
+  const result = await review({ ...reviewInput(version.context, sections), selection, overrides,
+    previous: { sections: version.sections, review: version.review } });
   return { ...version, by, edited: true, id: randomUUID(), at: new Date().toISOString(), sections, review: result };
 }
 
@@ -138,7 +140,8 @@ export async function prepareDraft(project, input, by, { advise, generate, revie
   const opportunities = [];
   for (const [index, view] of views.entries()) {
     const proposal = await recommend(project, view, advise, requests[index].selected);
-    opportunities.push({ id: view.id, title: view.title, adjusted: Boolean(requests[index].selected), ...proposal });
+    opportunities.push({ id: view.id, title: view.title, evidenceKey: view.evidenceKey,
+      adjusted: Boolean(requests[index].selected), ...proposal });
   }
   const updated = opportunityBoard(project);
   for (const o of opportunities) o.revision = updated.find(item => item.id === o.id).revision;
@@ -149,14 +152,25 @@ export async function prepareDraft(project, input, by, { advise, generate, revie
   const rationale = opportunities.map(o => o.reason).join('\n');
   const generated = await generate({
     opportunities, rationale, goals: context.goals.map(({ title, standards, primary }) => ({ title, standards, primary })),
-    prior: last?.sections,
+    prior: last?.sections, decisions: last?.review?.scope?.decisions,
     parts: context.parts.map(({ problem, outcome, context, acceptanceCriteria, planning, part }) =>
       ({ problem, outcome, context, acceptanceCriteria, planning: { reason: planning.reason, evidence: planning.evidence },
         current: part.current, change: part.change })),
     unresolved: context.unresolved.map(({ title, reason }) => ({ title, reason })),
   });
   const sections = draftSections.parse({ ...generated, acceptance });
-  const result = await review(reviewInput(context, sections));
+  const inputForReview = reviewInput(context, sections);
+  if (last) {
+    inputForReview.previous = { sections: last.sections, review: last.review };
+    // History-only updates also change opportunity revisions. Only changes to the
+    // evidence or selected work justify widening an incremental review.
+    inputForReview.scopeChanged = last.context.planId !== context.planId || last.context.sha !== context.sha ||
+      opportunities.some(o => {
+        const priorScope = last.context.opportunities.find(s => s.id === o.id);
+        return priorScope.evidenceKey !== o.evidenceKey || priorScope.selected.toSorted().join() !== o.selected.toSorted().join();
+      });
+  }
+  const result = await review(inputForReview);
   const version = { id: randomUUID(), at: new Date().toISOString(), by, context, sections, rationale, review: result };
   const draft = same ?? { id: randomUUID(), versions: [], decisions: [] };
   draft.versions.push(version);
