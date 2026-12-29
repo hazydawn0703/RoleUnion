@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import { requireThat } from './http.js';
+import { HttpError, requireThat } from './http.js';
+import { ModelHttpError } from './llmAccess.js';
 
 import { solution, proposals, selection, choose, propose, reuse } from './solutions.js';
 
@@ -41,15 +43,58 @@ export async function reviewDraft(model, { sections, solutions, needs, evidence 
     recommendations: blockers.map(({ recommendation, decision }) => ({ recommendation, decision })) };
 }
 
+function revisionFailure(error, count) {
+  if (error?.name === 'TimeoutError' || error?.upstreamStatus === 504)
+    return new HttpError(504, '生成修订稿超时，原稿未改动。请稍后重试。');
+  if (error instanceof ModelHttpError) {
+    if (error.upstreamStatus === 429) return new HttpError(429, '模型请求过于频繁，请稍后再生成修订稿。');
+    if (error.upstreamStatus === 503) return new HttpError(503, '模型服务暂时不可用，请稍后重试。');
+    return new HttpError(502, '模型服务未能生成修订稿，请联系管理员核对模型服务状态。');
+  }
+  if (error instanceof z.ZodError) {
+    if (error.issues.some(i => i.path[0] === 'recommendations' && i.path.length === 1))
+      return new HttpError(502, '模型未按要求逐项返回 ' + count + ' 项建议，请重新生成。');
+    if (error.issues.some(i => i.code === 'too_big'))
+      return new HttpError(502, '模型生成的修订内容超出长度限制，未截断或保存。请重新生成。');
+    return new HttpError(502, '模型返回的修订字段不完整或格式不符，原稿未改动。请重新生成。');
+  }
+  if (error instanceof SyntaxError)
+    return new HttpError(502, '模型返回的修订稿不完整或无法解析，原稿未改动。请重新生成。');
+  return new HttpError(502, '暂时无法生成修订稿，原稿未改动。请稍后重试。');
+}
+
 export async function suggestRevision(model, { sections, solutions, needs, evidence, blockers, recommendations }, fields) {
   const schema = z.object({ recommendations: z.array(resolution).length(blockers.length), sections: fields });
-  const result = await model('review-revision', [
-    '针对未批准 PRD 的所有阻塞问题拟定一版完整修订建议。按 blockers 原顺序逐一返回 recommendations，不能合并或遗漏。',
+  const limits = Object.entries(fields.shape).filter(([, field]) => field.maxLength)
+    .map(([key, field]) => key + ' ≤ ' + field.maxLength).join('、');
+  const instructions = [
+    '针对未批准 PRD 的所有阻塞问题拟定一版完整修订建议。按 blockers 原顺序返回恰好 ' + blockers.length + ' 项 recommendations，不能合并或遗漏。',
+    '每项都要有 recommendation 和 decision 两个字符串，不需要选择时 decision 填空字符串。不要输出 Markdown 代码围栏。',
     '结合原始需求、验收场景、所选方案与证据核对已有建议，统一处理各项之间的依赖和冲突。',
     '将建议整合进 sections 全部可编辑章节，保留无关内容与既定范围，不改写原始验收依据。待选业务规则明确标为建议或待决。',
+    '各章节字符数上限为 ' + limits + '。删除重复说明，保留关键规则和验收场景，不要逐段复制评审意见。',
     revisionRules,
-  ].join(''), { sections, solutions, needs, evidence, blockers, recommendations }, schema);
-  return schema.parse(result);
+  ].join('');
+  const input = { sections, solutions, needs, evidence, blockers, recommendations };
+  for (let attempt = 1; ; attempt++) {
+    const start = Date.now();
+    try {
+      return schema.parse(await model('review-revision', instructions, input, schema));
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      const issue = error instanceof z.ZodError && error.issues[0];
+      const upstream = error instanceof ModelHttpError ? error : null;
+      const failure = revisionFailure(error, blockers.length);
+      // Never log model output, API keys, user feedback or raw validation messages.
+      console.warn('PRD revision failed', { attempt, elapsedMs: Date.now() - start, status: failure.status,
+        upstream: upstream?.upstreamStatus, kind: issue ? issue.code : error?.name, field: issue ? issue.path.join('.') : undefined });
+      // Only retry an explicit, short-lived rejection. Timeouts and received output can already be billed.
+      const seconds = Number(upstream?.retryAfter ?? 1);
+      if (attempt !== 1 || ![429, 503].includes(upstream?.upstreamStatus)
+          || !Number.isInteger(seconds) || seconds < 0 || seconds > 5) throw failure;
+      await delay(seconds * 1000);
+    }
+  }
 }
 
 export const opportunityFor = (state, item) => state.opportunities?.find(o => o.id === item?.opportunityId);
