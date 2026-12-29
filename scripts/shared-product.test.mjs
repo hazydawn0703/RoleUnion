@@ -409,7 +409,11 @@ test('Agent recommendations pair with their own blocker and the decision explana
   assert.equal(page.match(/需你决定/g).length,1);
   assert.match(page,/确认期限 &amp; 成本/);
   assert.match(page,/data-suggest>生成修订稿/);
-  assert.doesNotMatch(reviewChecklist(review),/data-suggest/);
+  assert.equal(page.match(/data-pick aria-pressed="false">采纳建议/g).length,2);
+  assert.match(page,/data-apply-advice>采纳全部建议/);
+  assert.doesNotMatch(reviewChecklist(review),/data-suggest|data-pick|data-apply-advice/);
+  assert.doesNotMatch(reviewChecklist({...review,blocking:[{text:'先确认需求'}]}, {editable:true,requireDiscussion:true}),
+    /data-suggest|data-pick|data-apply-advice/);
   const panel = decisionPanel(review,'hint');
   assert.doesNotMatch(panel,/textarea|查看待处理项/);
   assert.match(panel,/暂缓观察.*不采纳并归档/);
@@ -421,4 +425,35 @@ test('Agent recommendations pair with their own blocker and the decision explana
   assert.match(text,/<h5>客户侧验收：<\/h5>/);
   assert.equal(text.match(/<li>/g).length,2);
   assert.match(text,/链接失效。[^]*&lt;script&gt;/);
+});
+
+test('re-review holds edits and actions on the current card only, including when the request fails', async () => {
+  const { withPrdReview } = await import('../apps/studio/src/prdActions.js');
+  const field = { readOnly:false, value:'unsaved changes' };
+  const accept = { disabled:false };
+  const card = {
+    matches: () => card.busy,
+    querySelector: () => null,
+    querySelectorAll: selectors => selectors.includes('textarea:read-write') ? [field] : [accept],
+    setAttribute: () => { card.busy = true; },
+    removeAttribute: () => { card.busy = false; },
+  };
+  const save = { textContent:'保存新版本并重新评审', closest:() => card };
+  for (const success of [false, true]) {
+    const call = withPrdReview(save, async () => {
+      assert.equal(field.readOnly,true);
+      assert.equal(accept.disabled,true);
+      assert.equal(save.textContent,'正在重新评审…');
+      await assert.rejects(withPrdReview(save, assert.fail), /请等待/);
+      if (!success) throw Error('review failed');
+      return 2;
+    });
+    if (success) assert.equal(await call,2);
+    else await assert.rejects(call,/review failed/);
+    assert.equal(field.value,'unsaved changes');
+    assert.equal(field.readOnly,false);
+    assert.equal(accept.disabled,false);
+    assert.equal(card.busy,false);
+    assert.equal(save.textContent,'保存新版本并重新评审');
+  }
 });

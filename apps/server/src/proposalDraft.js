@@ -95,9 +95,9 @@ function revisedSections(version, input) {
   return draftSections.parse({ ...input, acceptance: version.sections.acceptance });
 }
 
-export async function suggestDraftRevision(version, suggest) {
+export async function suggestDraftRevision(version, suggest, selected) {
   const { blockers, recommendations } = version.review;
-  const result = await suggest({ ...reviewInput(version.context, version.sections), blockers, recommendations });
+  const result = await suggest({ ...reviewInput(version.context, version.sections), blockers, recommendations, selection: selected });
   return { recommendations: result.recommendations, sections: revisedSections(version, result.sections) };
 }
 

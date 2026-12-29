@@ -228,9 +228,7 @@ function fakeModel(state) {
       assert.deepEqual(Object.keys(data).sort(), ['blockers','evidence','needs','recommendations','sections','solutions']);
       assert(data.solutions.length && data.needs.length && data.evidence.current.length);
       assert(!JSON.stringify(data).includes('gross_total'));
-      assert.deepEqual(data.blockers, ['Missing fee details', 'Unclear export scope']);
-      assert.equal(data.recommendations[0].decision, '');
-      assert.equal(data.recommendations[1].decision, 'Finance only or all teams?');
+      state.revisionInput = data;
       output = { recommendations: data.recommendations, approved: true,
         sections: { ...data.sections, scope: 'Show fees for finance', acceptance: 'Unconfirmed replacement' } };
     } else if (task === 'draft') {
@@ -720,8 +718,21 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert(!state.calls.includes('review-revision'));
     await act('answer-question',{...targetDraft,question_id:teamIssue.id,answer:'Show them separately.'});
     const beforeSuggestion = await get();
+    const selected = {index:1,recommendation:'Restrict monthly exports to finance.',decision:'Confirm finance access.'};
+    for (const selection of [[], [selected,selected], [{...selected,index:2}], [{...selected,index:'1'}],
+      [{...selected,recommendation:' '}], [{...selected,decision:'x'.repeat(1501)}]]) {
+      await act('suggest-revision',{...targetDraft,selection},422);
+    }
+    assert(!state.calls.includes('review-revision'));
+    const partial = await memberAction(editor,'suggest-revision',{...targetDraft,selection:[selected]});
+    assert.deepEqual(state.revisionInput.blockers,['Unclear export scope']);
+    assert.deepEqual(state.revisionInput.recommendations,[{recommendation:selected.recommendation,decision:selected.decision}]);
+    assert.deepEqual(partial.recommendations,state.revisionInput.recommendations);
+    assert.equal(partial.sections.acceptance,original.sections.acceptance);
     const suggestion = await memberAction(editor,'suggest-revision',targetDraft);
     assert.equal(state.calls.at(-1),'review-revision');
+    assert.deepEqual(state.revisionInput.blockers,original.review.blockers);
+    assert.deepEqual(state.revisionInput.recommendations,original.review.recommendations);
     assert.deepEqual(suggestion, { recommendations:original.review.recommendations, sections:{...original.sections,scope:'Show fees for finance'} });
     const afterSuggestion = await get();
     assert.equal(afterSuggestion.revision,beforeSuggestion.revision);

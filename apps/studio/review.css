@@ -36,7 +36,29 @@
   padding: .85rem 0; border-bottom: 1px solid var(--line);
 }
 .agent-offer [role=status] { flex: 1 1 12rem; color: var(--muted); font-size: .82rem; }
-.agent-offer button[aria-busy] { cursor: progress; }
+.decision-card .agent-offer button[hidden] { display: none; }
+.decision-card[aria-busy=true] :is(input,textarea)[readonly] {
+  background: color-mix(in srgb, var(--muted) 8%, transparent);
+  cursor: progress;
+}
+.agent-offer:has([aria-busy]) button { cursor: progress; }
+.decision-card .advice-applied {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: .5rem; padding: .7rem .85rem; margin-bottom: .8rem; border-radius: .6rem;
+  font-size: .86rem; background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.decision-card .agent-advice button { margin: .55rem .55rem 0 0; }
+.decision-card .agent-advice [data-pick][aria-pressed=true] {
+  background: color-mix(in srgb, var(--accent) 9%, transparent); border-color: var(--accent);
+}
+.decision-card .agent-advice button, .decision-card .advice-applied button {
+  font-size: .82rem; padding: .35rem .65rem; min-height: 2rem; width: fit-content;
+}
+.decision-card button[data-pick], .decision-card .advice-applied button {
+  color: var(--accent); background: transparent; font-weight: 600;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.decision-card button[data-pick]:hover { border-color: var(--accent); }
 .decision-card .agent-advice p { display: block; margin: .4rem 0; max-width: 44em; line-height: 1.75; font-size: .88rem; }
 .agent-advice strong { color: var(--accent); margin-inline-end: .55em; font-size: .82rem; }
 .agent-advice .human-choice strong { color: var(--review-warn); }
