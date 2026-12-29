@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { format } from 'node:util';
 import { z } from 'zod';
 import { readDocuments } from '../apps/server/src/attachments.js';
 import { rolePermissions } from '../apps/server/src/workspaceRoles.js';
@@ -9,7 +10,7 @@ import { createModel } from '../apps/server/src/llmAccess.js';
 import { measureAnalysis, measureRepository } from '../apps/server/src/analysisMetrics.js';
 import { engineeringTasks, registerProjectTools } from '../apps/server/src/projectTools.js';
 import { feedbackFlow } from '../apps/server/src/feedbackFlow.js';
-import { collect, portfolio, recommend, invest, reviewDraft, updateOpportunity, decideOpportunity, reopenDeferred } from '../apps/server/src/portfolio.js';
+import { collect, portfolio, recommend, invest, reviewDraft, suggestRevision, updateOpportunity, decideOpportunity, reopenDeferred } from '../apps/server/src/portfolio.js';
 import { decisionTrace } from '../apps/server/src/trace.js';
 import { projectFields, activeProject, deletionRecord, deletionMatches, reviewDays, nextReview,
   addQuestion, unresolved, registerRelease, releaseUrl } from '../apps/server/src/productRules.js';
@@ -192,6 +193,49 @@ test('both tiers are required and a failed or unknown task never switches endpoi
     ['test.cn-beijing.maas.aliyuncs.com', 'Bearer key2', 'qwen4-max', 'xhigh', undefined, true],
     ['api.deepseek.com', 'Bearer key1', 'deepseek-flash', 'low', 'enabled', undefined],
   ]);
+});
+
+test('revision previews retry a brief upstream rejection once and keep model failures private', async t => {
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(format(...args)));
+  const env = { ROLEUNION_LLM_FAST_API_KEY:'private-fast', ROLEUNION_QWEN_WORKSPACE_ID:'test', ROLEUNION_LLM_DEEP_API_KEY:'private-deep' };
+  const fields = z.object({ title:z.string(), scope:z.string().max(3000) });
+  const blockers = ['权限范围','重复提交','导出条件','导出失败'];
+  const input = { blockers, sections:{title:'订单',scope:'private-draft' + '导出历史订单。'.repeat(400)}, solutions:[], needs:[], evidence:[] };
+  const preview = { sections:{title:'订单导出',scope:'仅导出获授权的订单。'.repeat(280)},
+    recommendations:blockers.map(issue => ({ recommendation:'明确' + issue, decision:'' })) };
+  const busy = (status, wait = '0') => Response.json({ error:{message:'private-upstream'} },
+    { status, headers:{'Retry-After':wait} });
+  const reply = (content, finish_reason = 'stop') => Response.json({ choices:[{ finish_reason, message:{content} }] });
+  async function check(responses, status) {
+    const requests = [];
+    const model = createModel({ env, fetchImpl:async (url, request) => {
+      const response = responses[requests.length];
+      requests.push([url.hostname, JSON.parse(request.body).model]);
+      if (response instanceof Error) throw response;
+      return response;
+    } });
+    const result = suggestRevision(model, input, fields);
+    if (status) await assert.rejects(result, error => {
+      assert(error instanceof HttpError);
+      assert.equal(error.status, status);
+      assert.doesNotMatch(error.message + JSON.stringify(error), /private-|订单导出/);
+      return true;
+    });
+    else assert.deepEqual(await result, preview);
+    assert.deepEqual(requests, responses.map(() => ['test.cn-beijing.maas.aliyuncs.com', 'qwen4-max']));
+  }
+  for (const status of [429, 503]) {
+    await check([busy(status), reply(JSON.stringify(preview))]);
+    await check([busy(status), busy(status)], status);
+  }
+  await check([busy(429, '120')], 429);
+  await check([busy(504)], 504);
+  await check([new DOMException('private-timeout', 'TimeoutError')], 504);
+  await check([reply('{"sections":"private-output', 'length')], 502);
+  await check([reply(JSON.stringify({ ...preview, recommendations:preview.recommendations.slice(1) }))], 502);
+  await check([reply(JSON.stringify({ ...preview, sections:{title:'订单导出',scope:'长'.repeat(3001)} }))], 502);
+  assert.doesNotMatch(warnings.join('\n'), /private-|订单导出/);
 });
 
 test('Studio extracts visible HTML labels and cells without changing Markdown', () => {

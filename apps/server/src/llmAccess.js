@@ -46,10 +46,21 @@ function thinking({ tier, effort }) {
   return { thinking: { type: 'enabled' }, reasoning_effort: effort };
 }
 
-async function sendDirect(payload, dispatch) {
-  const response = await dispatch();
-  if (!response.ok) throw new Error('Model HTTP ' + response.status);
+export class ModelHttpError extends Error {
+  constructor(response) {
+    super('Model HTTP ' + response.status);
+    this.upstreamStatus = response.status;
+    this.retryAfter = response.headers.get('retry-after');
+  }
+}
+
+export async function modelResponse(response) {
+  if (!response.ok) throw new ModelHttpError(response);
   return response.json();
+}
+
+async function sendDirect(payload, dispatch) {
+  return modelResponse(await dispatch());
 }
 
 export function createModel({ env, tasks, send = sendDirect, fetchImpl = fetch }) {
@@ -104,7 +115,10 @@ export function createModel({ env, tasks, send = sendDirect, fetchImpl = fetch }
     return measureModel(task, route, name, async record => {
       const body = await send(payload, dispatch);
       record?.(body);
-      return schema.parse(JSON.parse(body.choices[0].message.content));
+      const choice = body?.choices?.[0];
+      if (choice?.finish_reason === 'length' || typeof choice?.message?.content !== 'string')
+        throw new SyntaxError('Incomplete model response');
+      return schema.parse(JSON.parse(choice.message.content));
     });
   };
 }
