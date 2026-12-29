@@ -194,7 +194,7 @@ summary { cursor: pointer; font-weight: 610; color: var(--accent); }
 .decision-editor > details > summary:hover { color: var(--accent-hover); background: #d9eade; }
 .decision-editor textarea { line-height: 1.7; }
 .decision-editor textarea[readonly] { background: #f4f6f8; }
-.decision-card > details, .prd-reading details { padding: 12px 0; }
+.decision-card > details { padding: 12px 0; }
 .decision-card > details { padding-bottom: 0; }
 .prd-document { max-width: 50rem; display: grid; gap: 20px; padding: 10px 0 16px; }
 .prd-document .kv { gap: 5px; line-height: 1.85; }

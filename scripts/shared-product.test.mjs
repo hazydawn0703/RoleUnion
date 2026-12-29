@@ -42,11 +42,12 @@ test('recommendations and reviews leave the opportunity uncommitted until an exa
     assert.equal(task, 'prd-review');
     assert.equal(data.sections.title, report.title);
     return { summary: '缺少恢复验收', risks: '统计依据待确认',
-      blockers: [{problem:'补充验收',recommendation:'验证历史月份快照保持原值',decision:'是否保留历史快照？'}], approved: true };
+      blockers: [{problem:'补充验收',recommendation:'验证历史月份快照保持原值',
+        options:['保留快照以便对账。','重算历史以统一口径']}], approved: true };
   }, { sections: { title: report.title }, solutions: scope.solutions, needs: [report.title], evidence: [] });
   assert.equal(review.approved, undefined);
   assert.deepEqual(review.blockers, ['补充验收']);
-  assert.deepEqual(review.recommendations, [{recommendation:'验证历史月份快照保持原值',decision:'是否保留历史快照？'}]);
+  assert.deepEqual(review.recommendations, [{recommendation:'验证历史月份快照保持原值',decision:'请负责人选择：保留快照以便对账，或重算历史以统一口径。'}]);
   await assert.rejects(updateOpportunity(state, [report], board(), {
     operation: 'decide', id: opportunity.id, revision: view().revision, stage: '投入', title: report.title,
     reason: '跳过采纳', revisit: '下月', selected: scope.selected,
@@ -195,6 +196,27 @@ test('both tiers are required and a failed or unknown task never switches endpoi
   ]);
 });
 
+test('both review and revision require either no decision or two distinct, unambiguous choices', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const fields = z.object({title:z.string()});
+  const input = {sections:{title:'历史统计'},blockers:['确认统计方式']};
+  const generate = options => () => ({
+    summary:'验收不明确', risks:'历史口径会变化',
+    blockers:[{problem:input.blockers[0], recommendation:'重算', options}],
+    sections:input.sections, recommendations:[{recommendation:'重算', options}],
+  });
+  for (const options of [undefined,['仅一项'],['a','b','c'],['a',' '],['a','a。'],['a，或b','c'],['a','b\nc']]) {
+    await assert.rejects(reviewDraft(generate(options), input), z.ZodError);
+    await assert.rejects(suggestRevision(generate(options), input, fields), {status:502});
+  }
+  const preview = await suggestRevision(generate(['重算历史。','保留快照']), input, fields);
+  assert.deepEqual(preview.recommendations, [{recommendation:'重算', decision:'请负责人选择：重算历史，或保留快照。'}]);
+  const repeated = await suggestRevision(generate([]), {...input,recommendations:preview.recommendations}, fields);
+  assert.deepEqual(repeated.recommendations,preview.recommendations);
+  const selection = [{index:0,...preview.recommendations[0],answer:'按同一口径重算全部月份'}];
+  await assert.rejects(suggestRevision(generate(['重算','不重算']), {...input,selection}, fields), {status:502});
+});
+
 test('revision previews retry a brief upstream rejection once and keep model failures private', async t => {
   const warnings = [];
   t.mock.method(console, 'warn', (...args) => warnings.push(format(...args)));
@@ -203,7 +225,7 @@ test('revision previews retry a brief upstream rejection once and keep model fai
   const blockers = ['权限范围','重复提交','导出条件','导出失败'];
   const input = { blockers, sections:{title:'订单',scope:'private-draft' + '导出历史订单。'.repeat(400)}, solutions:[], needs:[], evidence:[] };
   const preview = { sections:{title:'订单导出',scope:'仅导出获授权的订单。'.repeat(280)},
-    recommendations:blockers.map(issue => ({ recommendation:'明确' + issue, decision:'' })) };
+    recommendations:blockers.map(issue => ({ recommendation:'明确' + issue, options:[] })) };
   const busy = (status, wait = '0') => Response.json({ error:{message:'private-upstream'} },
     { status, headers:{'Retry-After':wait} });
   const reply = (content, finish_reason = 'stop') => Response.json({ choices:[{ finish_reason, message:{content} }] });
@@ -222,7 +244,8 @@ test('revision previews retry a brief upstream rejection once and keep model fai
       assert.doesNotMatch(error.message + JSON.stringify(error), /private-|订单导出/);
       return true;
     });
-    else assert.deepEqual(await result, preview);
+    else assert.deepEqual(await result, { sections:preview.sections,
+      recommendations:blockers.map(issue => ({ recommendation:'明确' + issue, decision:'' })) });
     assert.deepEqual(requests, responses.map(() => ['test.cn-beijing.maas.aliyuncs.com', 'qwen4-max']));
   }
   for (const status of [429, 503]) {
@@ -375,7 +398,8 @@ test('one review checklist counts the same unresolved issues as adoption, exclud
   const html = reviewChecklist(initial, {editable:true});
   assert.match(html, /采纳前需解决 · 4 项/);
   assert.match(html, /&lt;规则&gt;/);
-  assert.equal(html.match(/data-review-jump="revise"/g).length, 4);
+  assert.doesNotMatch(html, /手动修订|data-review-jump="revise"/);
+  assert.match(html, /data-suggest>生成修订建议/);
   assert.doesNotMatch(reviewChecklist(initial), /button|<规则>/);
   const optional = {id:'optional',kind:'suggestion',text:'补充备注'};
   const answer = {text:'已说明'};
@@ -408,7 +432,8 @@ test('Agent recommendations pair with their own blocker and the decision explana
   assert.match(page,/可见性[\s\S]*先撤回再检查 &lt;链接&gt;[\s\S]*留存[\s\S]*保留快照/);
   assert.equal(page.match(/需你决定/g).length,1);
   assert.match(page,/确认期限 &amp; 成本/);
-  assert.match(page,/data-suggest>生成修订稿/);
+  assert.match(page,/data-suggest>预览修订稿/);
+  assert.match(page,/填写处理方式/);
   assert.equal(page.match(/data-pick aria-pressed="false">采纳建议/g).length,2);
   assert.match(page,/data-apply-advice>采纳全部建议/);
   assert.doesNotMatch(reviewChecklist(review),/data-suggest|data-pick|data-apply-advice/);
@@ -425,6 +450,23 @@ test('Agent recommendations pair with their own blocker and the decision explana
   assert.match(text,/<h5>客户侧验收：<\/h5>/);
   assert.equal(text.match(/<li>/g).length,2);
   assert.match(text,/链接失效。[^]*&lt;script&gt;/);
+});
+
+test('each trade-off has two independent unselected options and a custom answer, never a default', async () => {
+  const {reviewState, reviewChecklist} = await import('../apps/studio/src/solutionFields.js');
+  const review = reviewState({blockers:['时间','说明','成本'], recommendations:[
+    {recommendation:'分阶段',decision:'请负责人选择：同时发布（较快），或分阶段（先验证）。'},
+    {recommendation:'补充说明',decision:''},
+    {recommendation:'评估',decision:'请负责人选择：缩小范围 <确认>，或延长周期 & 增加投入。'},
+  ]});
+  const page = reviewChecklist(review, {editable:true});
+  const radios = [...page.matchAll(/type="radio" name="([^"]+)" value="([^"]*)"/g)];
+  assert.deepEqual(radios.map(r=>r[2]), ['同时发布（较快）','分阶段（先验证）','','缩小范围 &lt;确认&gt;','延长周期 &amp; 增加投入','']);
+  assert.equal(new Set(radios.map(r => r[1])).size, 2);
+  assert.equal(page.match(/其他处理方式/g).length, 2);
+  assert.equal(page.match(/maxlength="1500"[^>]* hidden/g).length, 2);
+  assert.doesNotMatch(page, / checked|手动修订|<确认>/);
+  assert.doesNotMatch(reviewChecklist(review), /<input|<textarea|data-pick|<确认>/);
 });
 
 test('re-review holds edits and actions on the current card only, including when the request fails', async () => {
