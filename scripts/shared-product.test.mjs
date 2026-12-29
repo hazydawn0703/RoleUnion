@@ -211,9 +211,10 @@ test('both review and revision require either no decision or two distinct, unamb
   }
   const preview = await suggestRevision(generate(['重算历史。','保留快照']), input, fields);
   assert.deepEqual(preview.recommendations, [{recommendation:'重算', decision:'请负责人选择：重算历史，或保留快照。'}]);
-  const repeated = await suggestRevision(generate([]), {...input,recommendations:preview.recommendations}, fields);
-  assert.deepEqual(repeated.recommendations,preview.recommendations);
+  await assert.rejects(suggestRevision(generate([]), {...input,recommendations:preview.recommendations}, fields), {status:422});
   const selection = [{index:0,...preview.recommendations[0],answer:'按同一口径重算全部月份'}];
+  const revised = await suggestRevision(generate([]), {...input,selection}, fields);
+  assert.deepEqual(revised.recommendations,[{recommendation:'重算',decision:''}]);
   await assert.rejects(suggestRevision(generate(['重算','不重算']), {...input,selection}, fields), {status:502});
 });
 
@@ -410,12 +411,12 @@ test('one review checklist counts the same unresolved issues as adoption, exclud
   assert.deepEqual(state.blocking, questions.filter(unresolved));
   assert.deepEqual(state.suggestions,[optional]);
   assert.equal(state.total,6);
-  const mixed = reviewChecklist(state, {editable:true,requireDiscussion:true});
+  const mixed = reviewChecklist(state, {editable:true});
   assert.match(mixed,/答复问题/);
   assert.match(mixed,/确认修订/);
   assert.match(mixed,/修订规则/);
   assert.match(mixed,/&lt;谁能修改&gt;/);
-  assert.doesNotMatch(mixed,/data-review-jump="revise"|补充备注/);
+  assert.doesNotMatch(mixed,/data-review-jump="revise"|补充备注|data-write|data-suggest/);
   assert.equal(reviewState({blockers:[]},[optional]).ready,true);
   assert.equal(reviewState({blockers:[]},[],true).ready,false);
   assert.equal(reviewState(undefined).label,'待更新');
@@ -432,13 +433,16 @@ test('Agent recommendations pair with their own blocker and the decision explana
   assert.match(page,/可见性[\s\S]*先撤回再检查 &lt;链接&gt;[\s\S]*留存[\s\S]*保留快照/);
   assert.equal(page.match(/需你决定/g).length,1);
   assert.match(page,/确认期限 &amp; 成本/);
-  assert.match(page,/data-suggest>预览修订稿/);
+  assert.doesNotMatch(page,/data-suggest|预览修订稿/);
+  assert.equal(page.match(/data-write/g).length,1);
+  assert.match(page,/data-write disabled>写入修订稿并复评/);
+  assert.match(page,/已采纳 0\/2 项/);
   assert.match(page,/填写处理方式/);
   assert.equal(page.match(/data-pick aria-pressed="false">采纳建议/g).length,2);
   assert.match(page,/data-apply-advice>采纳全部建议/);
-  assert.doesNotMatch(reviewChecklist(review),/data-suggest|data-pick|data-apply-advice/);
-  assert.doesNotMatch(reviewChecklist({...review,blocking:[{text:'先确认需求'}]}, {editable:true,requireDiscussion:true}),
-    /data-suggest|data-pick|data-apply-advice/);
+  assert.doesNotMatch(reviewChecklist(review),/data-suggest|data-pick|data-apply-advice|data-write/);
+  assert.doesNotMatch(reviewChecklist({...review,blocking:[{text:'先确认需求'}]}, {editable:true}),
+    /data-suggest|data-pick|data-apply-advice|data-write/);
   const panel = decisionPanel(review,'hint');
   assert.doesNotMatch(panel,/textarea|查看待处理项/);
   assert.match(panel,/暂缓观察.*不采纳并归档/);

@@ -229,7 +229,7 @@ function fakeModel(state) {
       assert(data.solutions.length && data.needs.length && data.evidence.current.length);
       assert(!JSON.stringify(data).includes('gross_total'));
       state.revisionInput = data;
-      const answer = data.recommendations[0].answer;
+      const answer = data.recommendations.find(r=>r.answer)?.answer;
       if (answer) assert.match(messages[0].content, /与 Agent 建议冲突时以 answer 为准/);
       output = { recommendations: data.recommendations.map(r=>({recommendation:r.answer || r.recommendation,options:[]})), approved: true,
         sections: { ...data.sections, scope: answer || 'Show fees for finance', acceptance: 'Unconfirmed replacement' } };
@@ -700,7 +700,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       scopeFor(await latest(o.id),[manual.id+':'+suffix])))});
     await memberAction(viewer,'prepare-draft',await selection(1),403);
     state.reviewIssues = [
-      { problem:'Missing fee details', recommendation:'List fees separately for auditing.', options:[] },
+      { problem:'Missing fee details', recommendation:'List fees separately.\r\nKeep audit records.', options:[] },
       { problem:'Unclear export scope', recommendation:'Limit exports to finance.', options:['Finance only','All teams'] },
     ];
     const draft = await memberAction(editor,'prepare-draft',await selection(1));
@@ -711,7 +711,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const original = proposal.versions.at(-1);
     assert.deepEqual(original.review.blockers, state.reviewIssues.map(i => i.problem));
     assert.deepEqual(original.review.recommendations, [
-      {recommendation:'List fees separately for auditing.',decision:''},
+      {recommendation:'List fees separately.\r\nKeep audit records.',decision:''},
       {recommendation:'Limit exports to finance.',decision:'请负责人选择：Finance only，或All teams。'},
     ]);
     delete state.reviewIssues;
@@ -723,25 +723,23 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert(!state.calls.includes('review-revision'));
     await act('answer-question',{...targetDraft,question_id:teamIssue.id,answer:'Show them separately.'});
     const beforeSuggestion = await get();
+    const fees = {index:0,recommendation:'List fees separately.\nKeep audit records.',decision:'',answer:''};
     const selected = {index:1,...original.review.recommendations[1],answer:'All teams'};
-    for (const selection of [[], [selected,selected], [{...selected,index:2}], [{...selected,index:'1'}],
-      [{...selected,recommendation:' '}], [{...selected,decision:'x'.repeat(1501)}], [{...selected,answer:undefined}],
-      [{...selected,answer:' '}], [{...selected,answer:'x'.repeat(1501)}], [{...selected,decision:'',answer:''}],
-      [{index:0,...original.review.recommendations[0],answer:'Unrelated instruction'}]]) {
+    for (const selection of [undefined, [], [fees], [selected], [selected,selected], [fees,{...selected,index:2}],
+      [fees,{...selected,index:'1'}], [fees,{...selected,recommendation:' '}], [fees,{...selected,decision:'x'.repeat(1501)}],
+      [fees,{...selected,answer:undefined}], [fees,{...selected,answer:' '}], [fees,{...selected,answer:'x'.repeat(1501)}],
+      [fees,{...selected,decision:'',answer:''}], [fees,{...selected,decision:'Other choices'}],
+      [{...fees,recommendation:'Outdated advice'},selected], [{...fees,answer:'Unrelated instruction'},selected]]) {
       await act('suggest-revision',{...targetDraft,selection},422);
     }
     assert(!state.calls.includes('review-revision'));
-    const partial = await memberAction(editor,'suggest-revision',{...targetDraft,selection:[selected]});
-    assert.deepEqual(state.revisionInput.blockers,['Unclear export scope']);
-    assert.deepEqual(state.revisionInput.recommendations,[{...original.review.recommendations[1],answer:selected.answer}]);
-    assert.deepEqual(partial.recommendations,[{recommendation:selected.answer,decision:''}]);
-    assert.equal(partial.sections.scope,selected.answer);
-    assert.equal(partial.sections.acceptance,original.sections.acceptance);
-    const suggestion = await memberAction(editor,'suggest-revision',targetDraft);
-    assert.equal(state.calls.at(-1),'review-revision');
+    const suggestion = await memberAction(editor,'suggest-revision',{...targetDraft,selection:[selected,fees]});
+    assert.equal(state.calls.filter(task=>task==='review-revision').length,1);
     assert.deepEqual(state.revisionInput.blockers,original.review.blockers);
-    assert.deepEqual(state.revisionInput.recommendations,original.review.recommendations);
-    assert.deepEqual(suggestion, { recommendations:original.review.recommendations, sections:{...original.sections,scope:'Show fees for finance'} });
+    assert.deepEqual(state.revisionInput.recommendations,[{recommendation:fees.recommendation,decision:'',answer:''},
+      {...original.review.recommendations[1],answer:selected.answer}]);
+    assert.deepEqual(suggestion, { recommendations:[{recommendation:fees.recommendation,decision:''},{recommendation:selected.answer,decision:''}],
+      sections:{...original.sections,scope:selected.answer} });
     const afterSuggestion = await get();
     assert.equal(afterSuggestion.revision,beforeSuggestion.revision);
     assert.deepEqual(afterSuggestion.drafts,beforeSuggestion.drafts);
