@@ -1,7 +1,7 @@
 import { feedbackControls, feedbackFilters, feedbackInput, filterView, quickViews } from './feedbackControls.js';
 import { mountTrace } from './tracePanel.js';
 import { decisionBrief, readingText, reviewChecklist, reviewState, solutionSummary, trackDecisionEdit } from './solutionFields.js';
-import { decisionPanel, handleReviewClick, productResults } from './prdActions.js';
+import { decisionPanel, handleReviewClick, productResults, withPrdReview } from './prdActions.js';
 import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
 
 import { invitation, settings } from './workspaceSettings.js';
@@ -519,11 +519,13 @@ async function openProject(path, installUrl) {
     if (state.blocking.length) return muted('请先答复团队的阻塞问题，再修订正文或调整方案。');
     const scopes = version.context.opportunities;
     const opportunities = scopes.map(scope => project.opportunities.find(o => o.id === scope.id)).filter(o => o?.pending.length);
-    const prepare = prepareDraft(action, opportunities, state.stale ? {} : { adjust: scopes });
+    const prepare = prepareDraft((...args) => withPrdReview(prepare.querySelector('button[type=submit]'),
+      () => action(...args)), opportunities, state.stale ? {} : { adjust: scopes });
     if (state.stale) return prepare || button('查看产品机会', () => navigate('planning'));
-    const revise = details('修订 PRD 正文', submit('保存新版本并重新评审', data => action('edit-draft', {
+    const save = data => withPrdReview(revise.querySelector('button[type=submit]'), () => action('edit-draft', {
       draftId: draft.id, versionId: version.id, sections: Object.fromEntries(data),
-    }), Object.entries(sections).map(([key, label]) =>
+    }));
+    const revise = details('修订 PRD 正文', submit('保存新版本并重新评审', save, Object.entries(sections).map(([key, label]) =>
       field(key === 'acceptance' ? '验收条件（来自原始反馈，只读）' : label, textarea(key, version.sections[key], {
         rows: key === 'title' ? 1 : 4,
         defaultValue: version.sections[key], required: key !== 'openQuestions', readOnly: key === 'acceptance',
@@ -642,8 +644,8 @@ async function openProject(path, installUrl) {
       block(el('div', { className: 'form-grid' }, field('PRD 草案', picker), field('版本', versions))),
       state ? el('section', {
         className: 'panel decision-card', oninput: event => trackDecisionEdit(event.target),
-        onclick: event => handleReviewClick(event.target, () =>
-          api(path + '/suggest-revision', { draftId: draft.id, versionId: version.id })),
+        onclick: event => handleReviewClick(event.target, (form, selection) =>
+          api(path + '/suggest-revision', { draftId: draft.id, versionId: version.id, selection })),
       }, header,
       state.stale ? el('p', { className: 'review-alert' }, state.reason)
         : !state.ready && el('div', { innerHTML: reviewChecklist(state, { editable: true, requireDiscussion: true }) }),

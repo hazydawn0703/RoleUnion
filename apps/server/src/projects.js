@@ -5,7 +5,7 @@ import { projectFields, activeProject, deletionMatches, deletionRecord, question
   addQuestion, unresolved, registerRelease, releaseUrl } from './productRules.js';
 import { projectTrace } from './projectTrace.js';
 import { assessReminders, resolveReminder, searchTrace } from './trace.js';
-import { archived, updateOpportunity, opportunityFor, paused, reopenDeferred } from './portfolio.js';
+import { archived, updateOpportunity, opportunityFor, paused, reopenDeferred, revisionSelection } from './portfolio.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { measureAnalysis, measureRepository } from './analysisMetrics.js';
@@ -629,7 +629,8 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         const project = load();
         const { version } = editableDraft(project, body);
         requireThat(version.review.blockers.length, 409, '当前版本没有需要修订的 AI 评审问题。');
-        const suggestion = await callModel(() => suggestDraftRevision(version, analysis.suggestRevision));
+        const selected = revisionSelection.parse(body.selection);
+        const suggestion = await callModel(() => suggestDraftRevision(version, analysis.suggestRevision, selected));
         requireThat(load().revision === project.revision, 409, '项目已更新，请刷新后重新获取建议。');
         return suggestion;
       }

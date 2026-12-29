@@ -52,100 +52,205 @@ function explainDecision(button) {
   field.focus();
 }
 
-// Compare only editable text fields. The original form owns version IDs and submission.
-function showPreview(checklist, form, { recommendations, sections }) {
-  const advice = [...checklist.querySelectorAll('.agent-advice')];
-  const changes = [...form.elements].filter(field => field.type !== 'hidden' && !field.readOnly && field.name &&
-    Object.hasOwn(sections, field.name) && field.value !== sections[field.name]);
-  if (!changes.length || advice.length !== recommendations.length) throw Error('未生成有效修订，请重试。');
+// A full preview belongs to its rendered revision. A subset must never reuse all of its changes.
+const previews = new WeakMap();
+
+function chosenAdvice(checklist) {
+  return [...checklist.querySelectorAll('.agent-advice')].flatMap((node, index) => {
+    const pick = node.querySelector('[data-pick]');
+    return pick ? [{ index, recommendation: node.querySelector('[data-recommendation]').textContent,
+      decision: node.querySelector('[data-choice]')?.textContent ?? '', picked: pick.ariaPressed === 'true' }] : [];
+  });
+}
+
+function toggleAdvice(button) {
+  const list = button.closest('.review-check');
+  const on = button.ariaPressed !== 'true';
+  button.ariaPressed = String(on);
+  button.toggleAttribute('data-edited', on);
+  button.textContent = on ? '已选 · 撤销' : '采纳建议';
+  const items = chosenAdvice(list);
+  const count = items.filter(i => i.picked).length;
+  const offer = list.querySelector('.agent-offer');
+  const apply = offer.querySelector('[data-apply-advice]');
+  apply.textContent = count ? '写入修订稿（' + count + '）' : '采纳全部建议';
+  // Keep the next step beside the last choice even on a long checklist.
+  list.querySelector('.agent-advice [data-apply-advice]')?.remove();
+  if (count) {
+    const lastPick = on ? button : list.querySelector('[data-pick][aria-pressed=true]');
+    lastPick.after(apply.cloneNode(true));
+  }
+  offer.querySelector('[data-suggest]').hidden = !!count;
+  const preview = list.querySelector('.agent-preview');
+  if (preview) preview.hidden = !!count;
+  offer.querySelector('[role=status]').textContent = count
+    ? '已选 ' + count + ' 项。' + (count === items.length && preview ? '将使用现有预览。' : '写入时将调用 Agent，只修订所选项。')
+    : '可逐项选择。写入草稿后仍可编辑，保存后重新评审。';
+}
+
+function showPreview(list, changes, result) {
+  const advice = [...list.querySelectorAll('.agent-advice')];
+  if (advice.length !== result.recommendations.length) throw Error('建议数量与评审问题不一致，请重试。');
   const preview = document.createElement('section');
   preview.className = 'agent-preview';
   preview.tabIndex = -1;
-  preview.innerHTML = '<h4>修订稿预览</h4><p>以下 ' + changes.length + ' 个字段有改动。保存后将生成新版本并重新评审。</p>'
-    + changes.map((field,i) => '<details' + (i === 0 ? ' open' : '') + '><summary>'
+  preview.innerHTML = '<h4>修订稿预览</h4><p>以下 ' + changes.length + ' 个字段有改动。可逐条选择建议，也可采纳全部建议后继续编辑。</p>'
+    + changes.map(({field, value}, i) => '<details' + (i === 0 ? ' open' : '') + '><summary>'
       + escape(field.labels[0].firstChild.textContent) + '</summary>'
       + '<details class="previous-text"><summary>对照原文</summary>' + readingText(field.value) + '</details>'
-      + readingText(sections[field.name]) + '</details>').join('')
-    + '<div class="actions"><button type="button" class="primary" data-save>保存新版本并重新评审</button>'
-    + '<button type="button" data-edit>先编辑</button><button type="button" data-dismiss>收起预览</button></div>'
-    + '<p role="status"></p>';
-  advice.forEach((node,i) => { node.innerHTML = recommendationText(recommendations[i]); });
-  checklist.append(preview);
-  const editor = form.closest('details');
-  const apply = save => {
-    if (form.closest('.decision-editor').querySelector('[data-edited]')) {
-      preview.querySelector('[role=status]').textContent = '有未保存的手动修改。请先保存或撤销修改，以免被覆盖。';
-      return;
-    }
-    for (const field of changes) {
-      field.value = sections[field.name];
-      trackDecisionEdit(field);
-    }
-    const reason = form.elements.namedItem('reason');
-    if (reason) {
-      reason.value = '根据 Agent 建议修订。' + recommendations.map(r => r.recommendation).join('。').slice(0,1450);
-      trackDecisionEdit(reason);
-    }
-    editor.open = true;
-    preview.remove();
-    checklist.querySelector('[data-suggest]').textContent = '生成修订稿';
-    checklist.querySelector('.agent-offer [role=status]').textContent = '建议已填入编辑区。保存后以新版本的评审为准。';
-    editor.scrollIntoView({block:'start'});
-    if (save) form.querySelector('button.primary').click();
-    else changes[0].focus({preventScroll:true});
-  };
-  preview.querySelector('[data-save]').onclick = () => apply(true);
-  preview.querySelector('[data-edit]').onclick = () => apply(false);
+      + readingText(value) + '</details>').join('')
+    + '<div class="actions"><button type="button" class="primary" data-apply-advice>采纳全部建议</button>'
+    + '<button type="button" data-dismiss>收起预览</button></div>';
+  advice.forEach((node,i) => { node.innerHTML = recommendationText(result.recommendations[i], true); });
+  list.append(preview);
+  previews.set(list, result);
+  list.querySelector('[data-apply-advice]').hidden = false;
+  const suggest = list.querySelector('[data-suggest]');
+  suggest.classList.remove('primary');
+  suggest.textContent = '查看修订稿';
   preview.querySelector('[data-dismiss]').onclick = () => {
     preview.hidden = true;
-    checklist.querySelector('[data-suggest]').focus();
+    suggest.focus();
   };
 }
 
-async function suggest(button, generate) {
-  const checklist = button.closest('.review-check');
-  const form = button.closest('.decision-card').querySelector('[data-review-target="revise"] form');
-  const preview = checklist.querySelector('.agent-preview');
-  const status = button.nextElementSibling;
-  if (preview) {
+function applyAdvice(list, form, changes, items) {
+  const editor = form.closest('details');
+  editor.querySelector('.review-context')?.remove();
+  editor.querySelector('.advice-applied')?.remove();
+  const summary = '已将第 ' + items.map(i => i.index + 1).join('、') + ' 项建议写入草稿';
+  const reason = form.elements.namedItem('reason');
+  if (reason) {
+    const message = summary + '。' + items.map(i => i.recommendation).join('。');
+    changes.push({ field: reason, value: message.length <= 1500 ? message : summary + '。' });
+  }
+  const status = list.querySelector('.agent-offer [role=status]');
+  const note = document.createElement('div');
+  note.className = 'advice-applied';
+  note.innerHTML = '<span role="status">' + summary + '，请核对后保存并重新评审。</span><button type="button">撤销写入</button>';
+  for (const change of changes) {
+    change.original = change.field.value;
+    change.field.value = change.value;
+    trackDecisionEdit(change.field);
+  }
+  form.before(note);
+  editor.open = true;
+  const preview = list.querySelector('.agent-preview');
+  if (preview) preview.hidden = true;
+  status.textContent = summary + '，尚未保存。';
+  const undo = note.querySelector('button');
+  undo.onclick = () => {
+    if (changes.some(({ field, value }) => field.value !== value)) {
+      note.querySelector('span').textContent = '写入后已手动修改，已保留你的输入。';
+      return;
+    }
+    for (const {field, original} of changes) {
+      field.value = original;
+      trackDecisionEdit(field);
+    }
+    note.remove();
+    status.textContent = '已撤销写入，原稿未变。';
+    list.focus();
+  };
+  editor.scrollIntoView({ block: 'start' });
+  changes[0].field.focus({ preventScroll: true });
+}
+
+async function suggest(button, generate, apply) {
+  const list = button.closest('.review-check');
+  const card = list.closest('.decision-card');
+  const form = card.querySelector('[data-review-target="revise"] form');
+  const offer = list.querySelector('.agent-offer');
+  const suggestButton = offer.querySelector('[data-suggest]');
+  const status = offer.querySelector('[role=status]');
+  if (!form || suggestButton.hasAttribute('aria-busy') || card.matches('[aria-busy=true]')) return;
+  const preview = list.querySelector('.agent-preview');
+  if (!apply && preview) {
     preview.hidden = false;
     preview.focus({preventScroll:true});
     preview.scrollIntoView({block:'start'});
     return;
   }
-  if (form.closest('.decision-editor').querySelector('[data-edited]')) {
-    status.textContent = '请先保存或撤销手动修改。Agent 将基于当前已评审版本生成修订。';
+  const dirty = () => !!form.closest('.decision-editor').querySelector('[data-edited]');
+  if (dirty()) {
+    status.textContent = '请先保存或撤销手动修改，以免被覆盖。';
+    offer.scrollIntoView({block:'center'});
     return;
   }
-  button.disabled = true;
-  button.setAttribute('aria-busy', 'true');
-  status.textContent = 'Agent 正在核对反馈和验收标准，生成修订稿…';
+  const items = chosenAdvice(list);
+  const selected = items.some(i => i.picked) ? items.filter(i => i.picked) : items;
+  if (apply && !selected.length) return;
+  const cached = selected.length === items.length && previews.get(list);
+  const selection = selected.length ? selected.map(({index, recommendation, decision}) => ({ index, recommendation, decision })) : undefined;
+  const buttons = list.querySelectorAll('button:enabled');
+  buttons.forEach(b => { b.disabled = true; });
+  suggestButton.setAttribute('aria-busy', 'true');
+  const label = button.textContent;
+  if (apply) button.textContent = '正在写入…';
+  status.textContent = apply ? '正在按 ' + selected.length + ' 项建议修订正文…' : 'Agent 正在核对反馈和验收标准，生成修订稿…';
   try {
-    const result = await generate(form);
-    if (!button.isConnected) return;
-    if (form.closest('.decision-editor').querySelector('[data-edited]')) {
+    const result = cached || await generate(form, selection);
+    if (!list.isConnected || card.matches('[aria-busy=true]')) return;
+    if (dirty()) {
       status.textContent = '生成期间正文有改动，已保留你的输入。';
       return;
     }
-    showPreview(checklist, form, result);
-    status.textContent = '已生成逐项建议。请核对取舍和下方修订稿。';
-    button.textContent = '查看修订稿';
-    if (button.getBoundingClientRect().top < 0) checklist.scrollIntoView({block:'start'});
+    const changes = [...form.elements].filter(field => field.type !== 'hidden' && !field.readOnly && field.name &&
+      field.name !== 'reason' && Object.hasOwn(result.sections, field.name) && field.value !== result.sections[field.name])
+      .map(field => ({ field, value: result.sections[field.name] }));
+    if (!changes.length) throw Error('未生成有效修订，请重试。');
+    if (apply) {
+      applyAdvice(list, form, changes, selected);
+    } else {
+      showPreview(list, changes, result);
+      status.textContent = '已生成逐项建议。采纳全部将直接使用此预览，保存后才会重新评审。';
+      if (suggestButton.getBoundingClientRect().top < 0) list.scrollIntoView({block:'start'});
+    }
   } catch (error) {
     status.textContent = error.message;
-    button.textContent = '重试生成';
+    offer.scrollIntoView({block:'center'});
+    if (!apply) suggestButton.textContent = '重试生成';
   } finally {
-    button.removeAttribute('aria-busy');
-    button.disabled = false;
+    if (apply) button.textContent = label;
+    suggestButton.removeAttribute('aria-busy');
+    buttons.forEach(b => { b.disabled = false; });
   }
 }
 
 export function handleReviewClick(target, generate) {
   const button = target.closest('button');
-  if (!button) return false;
+  if (!button || button.disabled || button.closest('.decision-card[aria-busy=true]')) return false;
   if (button.hasAttribute('data-decide')) explainDecision(button);
-  else if (button.hasAttribute('data-suggest')) void suggest(button, generate);
+  else if (button.hasAttribute('data-pick')) toggleAdvice(button);
+  else if (button.hasAttribute('data-apply-advice')) void suggest(button, generate, true);
+  else if (button.hasAttribute('data-suggest')) void suggest(button, generate, false);
   else if (button.dataset.reviewJump) jumpToReview(button);
   else return false;
   return true;
+}
+
+// Take the FormData snapshot before locking. Keep text selectable while the review runs.
+export async function withPrdReview(control, work, progress = '正在重新评审…') {
+  const card = control.closest('.decision-card') ?? control.form;
+  if (card.matches('[aria-busy="true"]') || card.querySelector('.review-check [data-suggest][aria-busy]'))
+    throw Error('请等待当前生成或评审完成后再提交。');
+  const label = control.textContent;
+  const status = card.querySelector('.agent-offer [role=status]');
+  const hint = status?.textContent;
+  const text = card.querySelectorAll('textarea:read-write, input:read-write');
+  const actions = card.querySelectorAll('button:enabled, select:enabled, input[type=checkbox]:enabled, input[type=radio]:enabled');
+  card.setAttribute('aria-busy', 'true');
+  if (status) status.textContent = '正在评审，当前 PRD 暂时只读。';
+  control.textContent = progress;
+  for (const field of text) field.readOnly = true;
+  for (const field of actions) field.disabled = true;
+  try {
+    return await work();
+  } finally {
+    for (const field of actions) field.disabled = false;
+    for (const field of text) field.readOnly = false;
+    control.textContent = label;
+    if (status) status.textContent = hint;
+    card.removeAttribute('aria-busy');
+  }
 }

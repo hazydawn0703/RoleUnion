@@ -145,9 +145,11 @@ function issueText(text) {
     + readingText(split ? text.slice(split[0].length) : text) + '</details>';
 }
 
-export function recommendationText(item) {
-  return item ? '<p><strong>Agent 建议</strong>' + escape(item.recommendation) + '</p>'
-    + (item.decision ? '<p class="human-choice"><strong>需你决定</strong>' + escape(item.decision) + '</p>' : '') : '';
+export function recommendationText(item, editable = false) {
+  if (!item) return '';
+  return '<p><strong>Agent 建议</strong><span data-recommendation>' + escape(item.recommendation) + '</span></p>'
+    + (item.decision ? '<p class="human-choice"><strong>需你决定</strong><span data-choice>' + escape(item.decision) + '</span></p>' : '')
+    + (editable ? '<button type="button" data-pick aria-pressed="false">采纳建议</button>' : '');
 }
 
 export function reviewChecklist(state, { editable = false, requireDiscussion = false } = {}) {
@@ -155,18 +157,22 @@ export function reviewChecklist(state, { editable = false, requireDiscussion = f
   if (stale || !total) return '';
   const counts = [ai.length && 'AI 评审 ' + ai.length, blocking.length && '团队讨论 ' + blocking.length].filter(Boolean);
   const first = requireDiscussion && blocking.length > 0;
+  const hasAdvice = state.recommendations?.length === ai.length;
   const items = ai.map(text => ({ text, source: 'AI 评审', action: first ? '先处理讨论' : '手动修订', jump: first ? 'discussion' : 'revise' }))
     .concat(blocking.map(q => ({ text:q.text, source: q.answer ? '待确认修订' : '团队提问', id:q.id,
       action: q.answer ? '确认修订' : '答复问题', jump:'discussion' })));
   return '<section class="review-check" data-review-target="checklist" tabindex="-1">'
     + '<header><h4>采纳前需解决 · ' + total + ' 项</h4><span>' + counts.join('　·　') + '</span></header>'
-    + (editable && ai.length && !first ? '<div class="agent-offer"><button class="primary" type="button" data-suggest>'
-      + (state.recommendations?.length ? '生成修订稿' : '生成修订建议与草稿') + '</button>'
-      + '<span role="status">Agent 一次处理 ' + ai.length + ' 项，预览不会改动原稿。</span></div>' : '')
+    + (editable && ai.length && !first ? '<div class="agent-offer">'
+      + '<button type="button" class="primary" data-apply-advice' + (hasAdvice ? '' : ' hidden') + '>采纳全部建议</button>'
+      + '<button class="' + (hasAdvice ? '' : 'primary') + '" type="button" data-suggest>'
+      + (hasAdvice ? '生成修订稿' : '生成修订建议与草稿') + '</button>'
+      + '<span role="status">' + (hasAdvice ? '可逐项选择。写入草稿后仍可编辑，保存后重新评审。'
+        : 'Agent 一次处理 ' + ai.length + ' 项，预览不会改动原稿。') + '</span></div>' : '')
     + '<ol>' + items.map((item, i) =>
       '<li><span class="issue-index" aria-hidden="true">' + (i+1) + '</span><div class="issue-copy">'
       + (counts.length > 1 ? '<small>' + item.source + '</small>' : '') + issueText(item.text)
-      + (i < ai.length ? '<div class="agent-advice">' + recommendationText(state.recommendations?.[i]) + '</div>' : '') + '</div>'
+      + (i < ai.length ? '<div class="agent-advice">' + recommendationText(state.recommendations?.[i], editable && !first) + '</div>' : '') + '</div>'
       + (editable ? '<button type="button" data-review-jump="' + item.jump + '"'
         + (item.id ? ' data-question-id="' + escape(item.id) + '"' : '') + '>' + item.action + '</button>' : '') + '</li>').join('')
     + '</ol>' + (!editable ? '<p>请联系项目编辑者处理。</p>' : blocking.length ? '<p>请答复团队提问，并确认待处理的修订。</p>' : '')
@@ -191,6 +197,7 @@ export function jumpToReview(control) {
     title.textContent = '正在处理第 ' + issue.querySelector('.issue-index').textContent + ' 项';
     const copy = issue.querySelector('.issue-copy').cloneNode(true);
     copy.querySelector('small')?.remove();
+    copy.querySelectorAll('button').forEach(b => b.remove());
     const detail = copy.querySelector('details');
     if (detail) detail.open = true;
     const back = document.createElement('button');
