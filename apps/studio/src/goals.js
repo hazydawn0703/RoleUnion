@@ -91,14 +91,14 @@ function goalCard(project, goal, action, navigate) {
   events.length > 0 && el('div', { className: 'review-alert' }, el('strong', {}, '待复盘'), events.join(' · ')),
   grid(version.standards.map(s => standardRow(s, evidence, running && run))),
   needs.length > 0 && details('需求与方案', needs.map(n => el('div', { className: 'evidence' },
-    row(badge(n.link.primary === goal.id ? '主目标' : '关联目标'), button(n.problem, () => navigate('needs', n.id)), badge(n.implementationStatus)),
+    row(badge(n.link.primary === goal.id ? '主目标' : '关联目标'), button(n.problem, () => navigate('feedback', n.id)), badge(n.implementationStatus)),
     muted(n.link.reason), n.analysis && n.analysis.sha === project.sha && n.analysis.decisionId === n.decisions.at(-1)?.id &&
       n.analysis.parts.map(p => identity(p.title, p.change)),
     n.implementation?.status === '已上线' && el('a', { href: n.implementation.release, target: '_blank', rel: 'noreferrer' }, '发布依据'))),
   button('比较目标下的方案', () => navigate('planning', goal.id))),
   drafts.length > 0 && details('决策与交付', drafts.map(d => {
     const v = d.versions.at(-1);
-    return row(button(v.sections.title, () => navigate('drafts', d.id)), muted(v.rationale),
+    return row(button(v.sections.title, () => navigate('prds', d.id)), muted(v.rationale),
       badge(productResults[d.decisions.find(x => x.versionId === v.id)?.verdict]
         || (d.supersededBy ? '已合并' : v.stale ? '待更新' : '待决策')));
   })),
@@ -155,7 +155,7 @@ export function prepareDraft(action, items, options = {}) {
   const form = submit(label, async data => {
       const submit = form.querySelector('button');
       submit.textContent = '正在核对证据、生成并评审 PRD…';
-      try { await action('prepare-draft', draftInput(data), 'drafts'); }
+      try { await action('prepare-draft', draftInput(data), 'prds'); }
       finally { submit.textContent = label; }
     },
     options.combine && muted('按各机会的推荐方案合并，生成后可调整具体改动。原草案保留在历史记录中。'),
@@ -195,12 +195,12 @@ export function opportunityBoard(project, action, navigate, needCard, implementa
       failed && row(el('p', { className: 'error-text' }, failed.work.error),
         o.revisitDue && button('重试复评', () => action('process', { needId: failed.id }))),
       pending && row(button((pending.versions.at(-1).stale ? '查看待更新 PRD' : '查看方案与 PRD') + ' · ' + pending.versions.at(-1).sections.title,
-        () => navigate('drafts', pending.id), 'primary')),
+        () => navigate('prds', pending.id), 'primary')),
       !pending && !running && prepareDraft(action, [o]),
       !parked && !o.canInvest && o.pending.length > 0 && muted('请核对主目标，再生成 PRD。'),
       !archived && project.goals.length > 0 && linkControls(project,members[0],action),
       details(archived ? '原始证据' : '原始证据与归集纠正', members.map(n => el('div', {className:'evidence'},
-        button(n.problem, () => navigate('needs',n.id)), muted(n.quotes.join(' / ')), badge(n.implementationStatus),
+        button(n.problem, () => navigate('feedback',n.id)), muted(n.quotes.join(' / ')), badge(n.implementationStatus),
         !archived && canManage && o.pending.includes(n.id) && (targets.length || members.length > 1) && submit('调整归属', data => run('move',{
           source:n.id,destination:data.get('destination') || null,reason:data.get('reason') }),
           field('归入机会',el('select',{name:'destination'},
@@ -217,7 +217,7 @@ export function opportunityBoard(project, action, navigate, needCard, implementa
       details('决策记录 · ' + o.history.length,[...o.history].reverse().map(e =>
         identity(date(e.at) + ' · ' + e.type + ' ' + (e.stage || ''),[e.by,e.reason,e.revisit,e.recommendation,solutionSummary(e.solutions),e.source].filter(Boolean).join(' · ')))),
       !archived && details('分析与上线验证',needCard(members[0],true)),
-      drafts.filter(d => d !== pending).map(d=>button('PRD · ' + d.versions.at(-1).sections.title,()=>navigate('drafts',d.id))),
+      drafts.filter(d => d !== pending).map(d=>button('PRD · ' + d.versions.at(-1).sections.title,()=>navigate('prds',d.id))),
       !archived && implementation(o));
   };
   if (focus) return [card(focus)];

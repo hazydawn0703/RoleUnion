@@ -44,6 +44,8 @@ const assets = {
   '/login.js': ['text/javascript', new URL('src/login.js', studio)],
   '/app.js': ['text/javascript', new URL('src/app.js', studio)],
   '/pm.js': ['text/javascript', new URL('src/pm.js', studio)],
+  '/workspace.js': ['text/javascript', new URL('src/workspace.js', studio)],
+  '/workspace.css': ['text/css', new URL('workspace.css', studio)],
   '/roleDetails.js': ['text/javascript', new URL('src/roleDetails.js', studio)],
   '/attachmentView.js': ['text/javascript', new URL('src/attachmentView.js', studio)],
   '/workspaceSettings.js': ['text/javascript', new URL('src/workspaceSettings.js', studio)],
@@ -83,7 +85,8 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
     const [, projectId, invite, conversationId, action] = match;
     if (request.method === 'GET') {
       if (conversationId && !action) return json(response, 200, projects.conversation(user.id, projectId, invite, conversationId));
-      if (!conversationId && !path.endsWith('/conversations')) return json(response, 200, projects.publicInfo(user, projectId, invite));
+      if (!conversationId) return json(response, 200, path.endsWith('/conversations')
+        ? projects.submittedFeedback(user.id, projectId, invite) : projects.publicInfo(user, projectId, invite));
     }
     requireThat(request.method === 'POST', 404, '找不到此操作。');
     limit(request);

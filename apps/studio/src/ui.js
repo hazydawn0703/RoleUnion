@@ -94,7 +94,7 @@ export async function api(path, body, explicitKey) {
 }
 
 export function render(...children) {
-  root.replaceChildren(...children.flat().filter(child => child != null));
+  root.replaceChildren(...children.flat(Infinity).filter(child => child != null && child !== false));
   root.removeAttribute('aria-busy');
 }
 

@@ -1,4 +1,4 @@
-import { api, block, button, el, field, heading, input, muted, render, row, show, submit } from './ui.js';
+import { api, block, button, el, field, heading, input, muted, row, show, submit } from './ui.js';
 
 import { abilities, roleSummary as summary } from './roleDetails.js';
 
@@ -25,7 +25,7 @@ function rolePanel(space, save) {
     el('thead', {}, el('tr', {}, ['权限范围', ...space.roles.map(r => r.label)].map(title => el('th', { scope: 'col' }, title)))),
     el('tbody', {}, abilities.map(([key, title, description]) => el('tr', {},
       el('th', { scope: 'row' }, title, muted(description)),
-      space.roles.map(role => el('td', {}, cell(role, key, title))))))));
+      space.roles.map(role => el('td', { 'data-role': role.label }, cell(role, key, title))))))));
   return block(el('h2', {}, '角色权限'), muted('只读成员始终只读。仅工作区所有者可删除项目和更改角色权限。'),
     owner ? submit('保存权限', data => save('set-role-permissions', {
       roles: Object.fromEntries(space.roles.filter(r => r.configurable.length).map(r => [r.id, data.getAll(r.id)])),
@@ -34,7 +34,7 @@ function rolePanel(space, save) {
     }), muted('保存后对工作区内所有项目、现有成员和待接受邀请生效。'))) : matrix);
 }
 
-function memberPanel(space, save, compare) {
+function memberPanel(space, save) {
   const roles = space.roles.filter(role => space.assignable.includes(role.id));
   const hint = el('p', { className: 'muted', 'aria-live': 'polite' }, summary(roles.find(r => r.id === 'viewer')));
   const choose = (selected, onchange) => field('角色', el('select', { name: 'role', onchange },
@@ -43,7 +43,7 @@ function memberPanel(space, save, compare) {
     submit('邀请成员', data => save('invite-member', Object.fromEntries(data)),
       field('GitHub 用户名', input('login')), choose('viewer', event => {
         hint.textContent = summary(roles.find(r => r.id === event.target.value));
-      }), row(hint, button('对比角色权限', compare))),
+      }), row(hint, el('a', { href: '#settings/roles' }, '对比角色权限'))),
     space.members.map(m => block(row(el('strong', {}, m.login),
       space.roles.find(r => r.id === m.role).label, m.pending && '待接受'),
       m.id !== space.userId && space.assignable.includes(m.role) && row(
@@ -51,16 +51,15 @@ function memberPanel(space, save, compare) {
         button(m.pending ? '撤销邀请' : '移除成员', () => save('remove-member', { id: m.id }))))));
 }
 
-export function settings(space, back, page) {
+export function settings(space, page, reload) {
   async function save(command, body) {
     await workspaceAction(space, command, body);
-    const fresh = (await api('/workspaces')).find(w => w.id === space.id);
-    if (!fresh?.permissions || (page === 'members' && !fresh.members)) return back();
-    settings(fresh, back, page);
+    await reload();
     show('已保存工作区设置。');
   }
-  render(heading(space.name + ' · 工作区设置', space.label, button('返回项目列表', back)),
-    row(space.members && button('成员与权限', () => settings(space, back, 'members')),
-      button('角色权限', () => settings(space, back, 'roles'))),
-    page === 'roles' ? rolePanel(space, save) : memberPanel(space, save, () => settings(space, back, 'roles')));
+  return [heading('工作区设置', space.name + ' · ' + space.label),
+    space.members && el('nav', { className: 'tabs', 'aria-label': '工作区设置' },
+      ['members', 'roles'].map(id => el('a', { href: '#settings/' + id, 'aria-current': page === id ? 'page' : null },
+        id === 'members' ? '成员与权限' : '角色权限'))),
+    page === 'roles' ? rolePanel(space, save) : memberPanel(space, save)];
 }

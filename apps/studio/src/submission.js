@@ -2,11 +2,57 @@ import { supportedFormats, attachmentHelp, readFile, attachmentNote } from './at
 import { attachmentAccept, documentFormat, supportsAttachment } from './attachmentTypes.js';
 import { createWhaleStage } from './whaleStage.js';
 import { createTranscriptTools } from './transcriptTools.js';
-import { api as request, badge, block, button, clearNotice, currentPath, el, heading, icon, iconLabel, identity, muted, render, row, show, submit, textarea } from './ui.js';
+import { api as request, badge, block, button, clearNotice, currentPath, date, el, heading, icon, iconLabel, identity, muted, render, row, show, submit, textarea } from './ui.js';
 
 const statuses = {
-  reported: '缺陷已登记', queued: '等待判断', review: '等待产品经理确认', accepted: '已接纳', rejected: '未接纳',
+  reported: '缺陷已登记', queued: '待处理', review: '评审中', accepted: '已接纳', rejected: '未接纳',
 };
+
+const outcome = item => el('div', { className: 'outcome' }, el('span', {}, item.problem), badge(statuses[item.status] ?? item.status));
+
+function requestHistory(path, name, onRefresh) {
+  const list = el('ol', { 'aria-label': '已提交的需求', tabIndex: 0 });
+  const status = el('p', { role: 'status', className: 'muted' });
+  const refresh = el('button', { type: 'button', 'aria-label': '刷新进度', onclick: load }, icon('refresh-cw'));
+  const close = button(icon('x'), () => open(false));
+  close.setAttribute('aria-label', '关闭我的需求');
+  const panel = el('aside', { className: 'request-history', id: 'my-requests', 'aria-label': '我的需求', hidden: true,
+    onkeydown: event => { if (event.key === 'Escape') open(false); } },
+    el('header', {}, el('div', {}, el('h2', {}, iconLabel('list-checks', '我的需求')), status), refresh, close), list);
+  const toggle = el('button', { type: 'button', className: 'history-toggle', 'aria-expanded': 'false',
+    'aria-controls': panel.id, onclick: () => open(panel.hidden) }, iconLabel('list-checks', '我的需求'));
+  function open(visible) {
+    panel.hidden = !visible;
+    toggle.setAttribute('aria-expanded', String(visible));
+    toggle.replaceChildren(...iconLabel('list-checks', visible ? '收起我的需求' : '我的需求'));
+    if (visible) {
+      close.focus();
+      load();
+    } else toggle.focus();
+  }
+  let requestId = 0;
+  async function load() {
+    if (panel.hidden) return;
+    const current = ++requestId;
+    refresh.disabled = true;
+    status.textContent = '正在加载…';
+    try {
+      const items = await api(path + '/conversations');
+      if (current !== requestId) return;
+      status.textContent = name + ' · 共 ' + items.length + ' 条';
+      list.replaceChildren(...items.map(item => el('li', {}, el('time', { dateTime: item.submittedAt }, date(item.submittedAt)), outcome(item))));
+      if (!items.length) list.append(el('li', {}, muted('你还没有在这个项目提交过需求。')));
+      onRefresh(items);
+    } catch (error) {
+      if (current !== requestId) return;
+      list.replaceChildren();
+      status.textContent = error.message;
+    } finally {
+      if (current === requestId) refresh.disabled = false;
+    }
+  }
+  return { toggle, panel, load };
+}
 
 async function api(...args) {
   try {
@@ -44,6 +90,11 @@ async function openSubmission() {
   let draft = '';
 
   const desk = el('div', { className: 'conversation-desk' }, stage.node, transcript);
+  const requests = requestHistory(path, info.name, items => {
+    if (!conversation?.submitted) return;
+    conversation.outcomes = items.filter(item => item.conversationId === id);
+    desk.querySelector('.submitted-items').replaceChildren(...conversation.outcomes.map(outcome));
+  });
 
   async function update() {
     if (id) {
@@ -63,7 +114,7 @@ async function openSubmission() {
       activity: !messages.length && info.followups.length ? '小鲸回访' : '' });
     let history;
     const content = [];
-    let composer;
+    let footer;
     if (active) {
       const visible = [...messages];
       if (attempt) {
@@ -78,10 +129,9 @@ async function openSubmission() {
           sending ? '正在梳理你的反馈…' : '发送未完成，请重试。'));
     }
     if (conversation?.submitted) {
-      content.push(block(el('h2', {}, '反馈已提交'),
-        conversation.outcomes.map(outcome => el('div', { className: 'outcome' }, outcome.problem,
-          badge(statuses[outcome.status] ?? outcome.status))),
-        row(button(iconLabel('refresh-cw', '刷新结果'), update), button(iconLabel('message-square-plus', '开始新对话'), () => {
+      footer = el('section', { className: 'panel submitted' }, el('h2', {}, iconLabel('circle-check', '反馈已提交')),
+        el('div', { className: 'submitted-items' }, conversation.outcomes.map(outcome)),
+        row(requests.toggle, button(iconLabel('message-square-plus', '开始新对话'), () => {
           id = null;
           sentFiles = [];
           tools.follow();
@@ -89,8 +139,9 @@ async function openSubmission() {
           attempt = null;
           draft = '';
           view();
-        }))));
+        })));
     } else {
+      stage.node.querySelector('.stage-heading').append(requests.toggle);
       if (conversation?.proposed.length && !attempt) {
         content.push(block(el('h2', {}, '确认反馈和交付标准'),
           conversation.proposed.map(need => el('div', { className: 'need-summary' },
@@ -105,7 +156,7 @@ async function openSubmission() {
             }
             await api(path + '/conversations/' + id + '/confirm', { proposalId: conversation.proposalId });
             await update();
-            show('反馈已提交。');
+            requests.load();
           }, 'primary')), muted('如有出入，请在下方继续说明。')));
       }
       const used = messages.reduce((sum, item) => sum + (item.imageCount || 0) + (item.documentCount || 0), 0);
@@ -195,7 +246,7 @@ async function openSubmission() {
       sendButton.setAttribute('aria-label', sending ? '正在发送' : active ? '发送' : '开始对话');
       sendButton.title = sending ? '正在发送' : '发送消息 · Enter 发送，Shift+Enter 换行';
       form.className = 'composer';
-      composer = form;
+      footer = form;
     }
     for (const f of info.followups) {
       content.push(block(el('h2', {}, '小鲸回访'), el('strong', {}, f.problem),
@@ -215,9 +266,9 @@ async function openSubmission() {
     desk.classList.toggle('ongoing', active);
     transcript.hidden = !active;
     transcript.replaceChildren(...[history, ...content].filter(Boolean));
-    desk.querySelector('.composer')?.remove();
-    if (composer) desk.append(composer);
-    if (!desk.isConnected) render(desk);
+    desk.querySelector('.composer, .submitted')?.remove();
+    desk.append(footer);
+    if (!desk.isConnected) render(desk, requests.panel);
     transcript.scrollTop = tools.following ? transcript.scrollHeight : position;
   }
 
