@@ -1,10 +1,9 @@
 import { feedbackControls, feedbackFilters, feedbackInput, filterView, quickViews } from './feedbackControls.js';
-import { mountTrace } from './tracePanel.js';
+import { copy, home, mcpConnection, projectDialog, signIn, workspaceView } from './workspace.js';
 import { decisionBrief, readingText, reviewChecklist, reviewState, solutionSummary } from './solutionFields.js';
 import { decisionChanges, decisionPanel, handleReviewClick, productResults, trackDecisionEdit, withPrdReview } from './prdActions.js';
-import { api, badge, block, button, currentPath, date, details, el, field, heading, icon, iconLabel, identity, input, muted, render, row, show, studioPath, workspacePath, submit, textarea } from './ui.js';
+import { api, badge, block, button, currentPath, date, details, el, field, icon, iconLabel, identity, input, muted, row, show, studioPath, submit, textarea } from './ui.js';
 
-import { invitation, settings } from './workspaceSettings.js';
 import { goalBoard, opportunityBoard, describe, prepareDraft } from './goals.js';
 
 const fit = { accepted: '符合规划', rejected: '已拒绝', review: '待产品经理裁定' };
@@ -50,35 +49,8 @@ function sourceEditor(sources, connected) {
   };
 }
 
-function mcpConnection(installUrl, project, space) {
-  const prompt = project ? '通过 RoleUnion MCP 重新关联项目 ' + project.id + '。先勘察当前仓库。'
-    : space ? '通过 RoleUnion MCP 接入当前仓库，创建到工作区 ' + space.name + '（workspaceId 为 ' + space.id + '）。先勘察，再确认治理方式。'
-    : '通过 RoleUnion MCP 检查当前仓库的交付进度。';
-  const tokenField = el('input', { type: 'password', readOnly: true, autocomplete: 'off', 'aria-label': 'RoleUnion MCP 令牌' });
-  const tokenDetails = row(tokenField, button('复制令牌', () => navigator.clipboard.writeText(tokenField.value)));
-  tokenDetails.hidden = true;
-  return block(el('h2', {}, '通过 Agent 接入仓库'),
-    muted('在 Codex 或 WorkBuddy 添加远程 Streamable HTTP MCP。将个人令牌配置为 Bearer 凭证，再在仓库会话中发起接入。'),
-    el('code', {}, location.origin + workspacePath + '/mcp'),
-    row(button('签发 MCP 令牌', async () => {
-      const { token, expiresAt } = await api('/mcp/token', {});
-      tokenField.value = token;
-      tokenDetails.hidden = false;
-      show('令牌有效至 ' + date(expiresAt));
-    }), button('撤销令牌', async () => {
-      await api('/mcp/revoke', {});
-      tokenField.value = '';
-      tokenDetails.hidden = true;
-      show('已撤销令牌');
-    }), button('复制接入指令', () => navigator.clipboard.writeText(prompt)),
-    installUrl && el('a', { href: installUrl, target: '_blank', rel: 'noreferrer' }, '授权 GitHub App')),
-    tokenDetails);
-}
-
 function disconnectControl(project, perform) {
-  if (!project.repo) return muted('未关联仓库');
-  if (!project.permissions.includes('project.write')) return muted('请联系工作区所有者解除关联。');
-  const name = typeof project.repo === 'string' ? project.repo : project.repo.name;
+  const name = project.repo.name;
   return details('解除仓库关联', muted('解除后停止代码分析，保留需求、PRD、评审和仓库历史。GitHub 上已提交的文档保留。'),
     submit('确认解除关联', async data => {
       if (data.get('repository') !== name) throw new Error('输入的仓库名称不匹配。');
@@ -86,102 +58,51 @@ function disconnectControl(project, perform) {
     }, field('输入 ' + name + ' 以确认', input('repository', '', { autocomplete: 'off' }))));
 }
 
-function deleteControl(project, onDeleted) {
-  if (project.role !== 'owner') return null;
-  return details('删除项目', muted('删除后项目从工作区移除，提交链接立即失效。历史数据保留，仓库不受影响。工作台无法撤销。'),
-    submit('确认删除项目', async data => {
-      if (data.get('name') !== project.name.replace(/\r\n?/g, '\n')) throw new Error('输入的项目名称不匹配。');
-      await api('/projects/' + project.id + '/delete-project', { name: project.name, revision: project.revision });
-      await onDeleted();
-    }, field('输入 ' + project.name + ' 以确认', textarea('name', '', { rows: 1, autocomplete: 'off' }))));
-}
-
-function switchProject(id,key) {
-  location.assign(workspacePath + '/projects/' + encodeURIComponent(id) + (key ? '?record=' + encodeURIComponent(key) : ''));
-}
-
 function traceLink(key) {
   return el('button',{type:'button','data-trace':key},'查看完整记录');
 }
 
-async function home(installUrl, selectedId, workspaceId = new URLSearchParams(location.search).get('workspace')) {
-  const [spaces, all] = await Promise.all([api('/workspaces'), api('/projects')]);
-  const active = spaces.filter(w => w.permissions);
-  const space = active.find(w => w.id === workspaceId) ?? active.find(w => w.role === 'owner');
-  const projects = all.filter(p => p.workspace_id === space.id);
-  const reload = (id = space.id) => home(installUrl, null, id);
-  const openSettings = page => settings(space, () => reload(), page);
-  const canCreate = space.permissions.includes('project.create');
-  function view(selected, mode = 'list') {
-    const top = heading('项目工作台', space.name + ' · ' + space.label, row(
-      space.members && button('成员与权限', () => openSettings('members')),
-      button('角色权限', () => openSettings('roles')),
-      canCreate && button(iconLabel('plus', '创建项目'), () => view(null, 'create'), 'primary')));
-    if (mode === 'create') {
-      render(top, button('返回项目列表', () => view()),
-        block(el('h2', {}, '从项目目标开始'), muted('无需关联仓库，创建后可以继续接入代码。'),
-          submit('创建项目', async data => {
-            const { id } = await api('/projects', { workspaceId: space.id, name: data.get('name'), goal: data.get('goal') });
-            await home(installUrl, id, space.id);
-          }, field('项目名称', input('name', '', { maxLength: 48 })),
-          field('项目目标', textarea('goal', '', { maxLength: 2000 })))),
-        mcpConnection(installUrl, null, space));
-      return;
-    }
-    if (mode === 'edit') {
-      const plans = sourceEditor(selected.sources, Boolean(selected.repo));
-      const form = submit('保存修改', async data => {
-        await api('/projects/' + selected.id + '/edit-project', {
-          name: data.get('name'), sources: plans.read(), revision: selected.revision,
-        });
-        await home(installUrl, selected.id, space.id);
-      }, field('项目名称', input('name', selected.name, { maxLength: 48 })), plans.controls);
-      render(top, button('返回项目列表', () => view()), form);
-      return;
-    }
-    const list = el('div', { className: 'project-list' });
-    function paint(query = '') {
-      const visible = projects.filter(p => (p.name + ' ' + (p.repo || '')).toLowerCase().includes(query.toLowerCase()));
-      list.replaceChildren(...(visible.length ? visible.map(project => block(
-        el('div', { className: 'project-row' }, el('div', { className: 'project-title' }, icon('folder'), el('div', {},
-          el('a', { className: 'project-name', href: workspacePath + '/projects/' + project.id }, project.name), project.sources && muted(project.repo || '尚未关联代码仓库'))),
-        row(badge(project.label), project.sources && badge(project.takeover?.pull.state === 'merged' ? '完整治理' : project.repo ? '需求治理' : '未关联', project.takeover?.pull.state === 'merged' ? 'accepted' : 'review'))),
-        row(muted((project.needCount ?? 0) + ' 条需求'), project.blockedCount > 0 && badge(project.blockedCount + ' 条待补齐', 'rejected'),
-          el('a', { className: 'button', href: workspacePath + '/projects/' + project.id }, '进入工作区'),
-          project.sources && button('编辑资料', () => view(project, 'edit'))),
-        project.permissions.includes('project.write') && disconnectControl(project, async body => {
-          await api('/projects/' + project.id + '/disconnect-repository', body); await reload();
-        }), deleteControl(project, () => reload()))) : [block(el('h2', {}, projects.length ? '未找到匹配项目' : '暂无项目'), canCreate && muted('通过 Codex 或 WorkBuddy 接入 GitHub 仓库。'))]));
-    }
-    paint();
-    const tools = el('div');
-    mountTrace(tools,{search:query=>api('/trace-search',{workspace:space.id,query}),switchProject});
-    render(top, tools, spaces.filter(w => w.offered).map(w => invitation(w, reload)),
-      active.length > 1 && field('工作区', el('select', { onchange: event => location.assign(workspacePath + '/?workspace=' + encodeURIComponent(event.target.value)) },
-        active.map(w => el('option', { value: w.id, selected: w.id === space.id }, w.name + ' · ' + w.label)))) || null,
-      el('div', { className: 'workspace-summary' }, identity('项目', projects.length), identity('待补齐需求', projects.reduce((n,p)=>n+(p.blockedCount || 0),0)), space.permissions.includes('project.write') && identity('已关联仓库', projects.filter(p=>p.repo).length)),
-      el('div', { className: 'list-toolbar' }, field('搜索项目', input('search', '', { type: 'search', required: false, placeholder: '项目名称或代码仓库', oninput: event => paint(event.target.value) }))), list);
-  }
-  view(projects.find(p => p.id === selectedId));
-}
-
 function repositoryPanel(project, action, installUrl) {
-  if (project.repo) return block(el('h2', {}, '代码仓库'), identity(project.repo.name, project.branch + ' · ' + project.sha),
-    governancePanel(project, action, installUrl), disconnectControl(project, body => action('disconnect-repository', body)));
-  return project.permissions.includes('project.write') ? mcpConnection(installUrl, project) : muted('未关联仓库，请联系工作区所有者。');
+  if (!project.repo) return mcpConnection(installUrl, project);
+  const pull = project.takeover?.pull;
+  return [block(el('h2', {}, '代码仓库'), identity(project.repo.name, project.branch + ' · ' + project.sha),
+    disconnectControl(project, body => action('disconnect-repository', body))),
+    block(el('h2', {}, '规格治理'), badge(pull?.state === 'merged' ? '完整治理' : '需求治理'),
+      pull && row(muted('接管 · ' + pullState[pull.state]), pullLink(pull)),
+      pull?.state === 'merged' && el('a', {
+        href: 'https://github.com/' + project.repo.name + '/tree/' + encodeURIComponent(project.takeover.base) + '/RoleUnion/specs',
+        target: '_blank', rel: 'noreferrer',
+      }, '查看现行规格'),
+      pull && project.permissions.includes('project.deliver') && button('刷新交付进度', () => action('refresh-delivery', {})))];
 }
 
-function governancePanel(project, action, installUrl) {
-  const takeover = project.takeover?.pull;
-  const pullLink = pull => el('a', { href: pull.url, target: '_blank', rel: 'noreferrer' }, 'PR #' + pull.number);
-  const states = { open: '评审中', merged: '已合并', closed: '已关闭' };
-  return block(el('h2', {}, '规格治理'),
-    badge(takeover?.state === 'merged' ? '完整治理' : '需求治理'),
-    takeover && row(muted('接管 · ' + states[takeover.state]), pullLink(takeover)),
-    takeover?.state === 'merged' && el('a', { href: 'https://github.com/' + project.repo.name + '/tree/' + encodeURIComponent(takeover.base) + '/RoleUnion/specs', target: '_blank', rel: 'noreferrer' }, '查看现行规格'),
-    ...(project.changes ?? []).map(change => row(muted('工程变更 · ' + states[change.pull.state]), pullLink(change.pull),traceLink('delivery:'+change.draftId+':'+change.id))),
-    takeover && project.permissions.includes('project.deliver') && button('刷新交付进度', () => action('refresh-delivery', {})),
-    project.permissions.includes('project.write') && mcpConnection(installUrl));
+const pullState = { open: '评审中', merged: '已合并', closed: '已关闭' };
+const pullLink = pull => el('a', { href: pull.url, target: '_blank', rel: 'noreferrer' }, 'PR #' + pull.number);
+const waiting = draft => !draft.supersededBy && !draft.decisions.some(r => r.versionId === draft.versions.at(-1).id);
+
+function deliveryPanel(project, action, write, navigate) {
+  const deliver = project.permissions.includes('project.deliver');
+  const changes = project.changes ?? [];
+  const approved = write ? project.drafts.flatMap(d => {
+    const decision = d.decisions.at(-1);
+    if (decision?.verdict !== 'accepted') return [];
+    const v = d.versions.find(v => v.id === decision.versionId);
+    return [{ draftId: d.id, versionId: v.id, title: v.sections.title, repair: d.repair }];
+  }) : project.approved;
+  return [block(el('h2', {}, 'Agent 交付'),
+    muted('让工程 Agent 通过 Workspace MCP 查看已采纳的版本和验收条件。'),
+    deliver && row(button('复制交付指令', () => copy('通过 RoleUnion MCP 调用 list_engineering_tasks，查看项目 ' + project.id
+      + ' 的待交付任务。先核对采纳范围与验收条件。', '已复制交付指令。'), 'primary'),
+    project.takeover && button('刷新交付进度', () => action('refresh-delivery', {})))),
+    block(el('h2', {}, '已采纳 · ' + approved.length),
+      !approved.length && muted('采纳后的 PRD 和修复单会显示在这里。'),
+      approved.map(d => row(el('strong', {}, d.title), traceLink('prd:' + d.draftId + ':' + d.versionId),
+        write && button(d.repair ? '查看修复单' : '查看 PRD', () => navigate(d.repair ? 'defects' : 'prds', d.draftId)),
+        deliver && (!write || project.takeover?.pull.state === 'merged') && button('复制工程变更指令', () =>
+          copy('通过 RoleUnion MCP 为项目 ' + project.id + ' 的 PRD ' + d.draftId + ' 版本 ' + d.versionId + ' 起草工程变更。', '已复制工程变更指令。'))))),
+    block(el('h2', {}, '交付记录'), !changes.length && muted('暂无工程变更。'),
+      changes.map(c => row(pullLink(c.pull), badge(pullState[c.pull.state]),
+        write && traceLink('delivery:' + c.draftId + ':' + c.id))))];
 }
 
 function analysisUsage(metrics) {
@@ -262,25 +183,33 @@ function exportVersion(project, version) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function openProject(path, installUrl) {
-  let project;
-  let tab = 'planning';
+async function openProject(path, session) {
+  const [spaces, data] = await Promise.all([api('/workspaces'), api(path)]);
+  let project = data;
+  const space = spaces.find(w => w.id === project.workspace_id);
+  const tabs = { planning: '产品规划', feedback: '反馈收件箱', prds: 'PRD', defects: '缺陷管理', delivery: 'Agent 交付', repositories: '项目治理' };
+  const available = () => Object.keys(tabs).filter(key => key !== 'repositories' || project.permissions.includes('project.write'));
+  const currentTab = () => available().find(key => key === location.hash.slice(1)) || 'planning';
+  let tab = currentTab();
   let focusId;
-  function navigate(next, id) {
-    focusId = id;
-    if (next === 'drafts') { activeDraft = id; versionId = null; }
+  function navigate(next, id, version) {
+    focusId = ['planning', 'feedback'].includes(next) ? id : null;
+    activeDraft = id;
+    versionId = version;
+    if (tab !== next) history.pushState(null, '', '#' + next);
     tab = next;
     view();
+    document.querySelector('main').scrollIntoView({ block: 'start' });
   }
   let initial = new URLSearchParams(location.search).get('record');
   let activeDraft;
   let versionId;
   let timer;
   let needFilter = 'active';
-  let kindFilter='',severityFilter='';
+  let kindFilter = '', severityFilter = '', query = '';
 
   const inProgress = () => project.needs.some(n => n.work?.status === 'queued');
-  const editing = () => document.querySelector('dialog[open], details[open] form, form :focus, textarea:focus, [aria-busy=true], [data-edited], .decision-reason');
+  const editing = () => document.querySelector('dialog[open], details[open] form, form :focus, .inbox-filters :focus, textarea:focus, [aria-busy=true], [data-edited], .decision-reason');
   function watch(current) {
     clearTimeout(timer);
     if (!inProgress()) return;
@@ -292,20 +221,20 @@ async function openProject(path, installUrl) {
       if (!next || editing()) return watch(current);
       project = next;
       watch(next);
-      if (tab !== 'settings') view();
+      view();
     }, 4000);
   }
 
   async function update(nextTab = tab) {
     project = await api(path);
     watch(project);
-    tab = nextTab;
-    view();
+    if (tab !== nextTab) navigate(nextTab, activeDraft);
+    else view();
   }
 
   async function action(command, body, nextTab = tab) {
     const result = await api(path + '/' + command, body);
-    if (command === 'repair') { activeDraft=result.id;versionId=null;nextTab='drafts'; }
+    if (command === 'repair') { activeDraft=result.id;versionId=null;nextTab='defects'; }
     if (command === 'prepare-draft' || command === 'edit-draft') {
       activeDraft = result.id;
       versionId = null;
@@ -344,31 +273,80 @@ async function openProject(path, installUrl) {
   }
 
   function inbox() {
-    const visible = project.needs.filter(n=>
-      (!kindFilter || n.flow.kind===kindFilter) && (!severityFilter || n.flow.severity===severityFilter)
-      && (needFilter==='all' || (needFilter==='active' ? pending(n) : needFilter==='blocked' ? n.blocked :
-        needFilter==='urgent' ? n.flow.urgent : (n.flow.stage ?? n.implementationStatus)===needFilter)));
-    const quick=el('div',{innerHTML:quickViews(project.needs)});
-    const filters=el('div',{className:'form-grid',innerHTML:feedbackFilters()});
-    const [kind,severity]=filters.querySelectorAll('select');
-    kind.value=kindFilter;
-    severity.value=severityFilter;
-    filters.onchange=()=>{kindFilter=kind.value;severityFilter=severity.value;view();};
-    for (const b of quick.querySelectorAll('button')) {
-      const next=filterView(b.dataset.view,'active');
-      b.setAttribute('aria-pressed',String(kindFilter===next.kind && needFilter===(next.status||'all') && !severityFilter));
-      b.onclick=()=>{needFilter=next.status||'all';kindFilter=next.kind;severityFilter='';view();};
+    const list = el('div', { className: 'panels' });
+    const empty = block(muted(project.needs.length ? '暂无符合条件的反馈。' : '还没有反馈。复制 Studio 链接，邀请用户提交反馈。'));
+    const items = project.needs.slice().sort((a, b) =>
+      Number(b.flow.urgent) - Number(a.flow.urgent) || (b.priorityScore ?? -1) - (a.priorityScore ?? -1));
+    const cards = items.map(n => needCard(n));
+    list.append(...cards, empty);
+
+    const states = [...new Set([...implementationStatuses, '待确认', '修复中', '待验证', '已解决', '需重修', '已关闭'])];
+    const urgent = items.filter(n => n.flow.urgent).length;
+    const status = el('select', { 'aria-label': '反馈状态', onchange: () => { needFilter = status.value; paint(); } },
+      [['active', '待处理'], ['urgent', '紧急 · ' + urgent], ['blocked', '待补齐'], ['all', '全部状态'], ...states.map(s => [s, s])]
+        .map(([value, label]) => el('option', { value }, label)));
+    const search = input('query', query, { required: false, type: 'search', 'aria-label': '搜索反馈', placeholder: '搜索反馈编号、标题或正文',
+      oninput() {
+        query = this.value;
+        if (/^FB-\d{4,}$/i.test(query.trim())) needFilter = 'all';
+        paint();
+      } });
+    const options = el('div', { id: 'inbox-options', className: 'inbox-filters', innerHTML: feedbackFilters() + quickViews(items),
+      hidden: !kindFilter && !severityFilter, onchange: () => { kindFilter = kind.value; severityFilter = severity.value; paint(); } });
+    const [kind, severity] = options.querySelectorAll('select');
+    const toggle = el('button', { type: 'button', 'aria-controls': options.id, 'aria-expanded': String(!options.hidden), onclick() {
+      options.hidden = !options.hidden;
+      this.setAttribute('aria-expanded', String(!options.hidden));
+    } }, iconLabel('list-filter', '筛选'));
+    const reset = button('重置', () => {
+      needFilter = 'active';
+      kindFilter = severityFilter = query = search.value = '';
+      paint();
+      search.focus();
+    }, 'quiet');
+    const count = el('small', { className: 'muted', 'aria-live': 'polite' });
+    const shortcuts = [...options.querySelectorAll('button')].map(control => {
+      const next = filterView(control.dataset.view, 'active');
+      const state = next.status || 'all';
+      control.onclick = () => {
+        needFilter = state;
+        kindFilter = next.kind;
+        severityFilter = '';
+        paint();
+      };
+      return () => control.setAttribute('aria-pressed', String(kindFilter === next.kind && needFilter === state && !severityFilter));
+    });
+    function paint() {
+      const term = query.trim().toLowerCase();
+      let total = 0;
+      items.forEach((n, i) => {
+        const matches = needFilter === 'all' || (needFilter === 'active' ? pending(n) : needFilter === 'blocked' ? n.blocked
+          : needFilter === 'urgent' ? n.flow.urgent : (n.flow.stage ?? n.implementationStatus) === needFilter);
+        cards[i].hidden = !matches || Boolean(kindFilter && n.flow.kind !== kindFilter) || Boolean(severityFilter && n.flow.severity !== severityFilter)
+          || ![n.feedbackNumber, n.problem, n.context, n.outcome, ...n.quotes].join(' ').toLowerCase().includes(term);
+        if (!cards[i].hidden) total++;
+      });
+      empty.hidden = total > 0;
+      status.value = needFilter;
+      kind.value = kindFilter;
+      severity.value = severityFilter;
+      shortcuts.forEach(sync => sync());
+      count.textContent = total + ' / ' + items.length + ' 条';
+      reset.hidden = needFilter === 'active' && !kindFilter && !severityFilter && !query;
     }
-    const states = [...new Set([...implementationStatuses,'待确认','修复中','待验证','已解决','需重修','已关闭'])];
-    return [quick,filters,field('处理状态',el('select',{'aria-label':'实现状态筛选',onchange:e=>{needFilter=e.target.value;view();}},
-      [['active','待处理'],['urgent','紧急'],['blocked','待补齐'],['all','全部状态'],...states.map(s=>[s,s])]
-        .map(([value,label])=>el('option',{value,selected:needFilter===value},label)))),
-      ...(visible.length ? visible.sort((a,b)=>Number(b.flow.urgent)-Number(a.flow.urgent) ||
-        (b.priorityScore??-1)-(a.priorityScore??-1)).map(n=>needCard(n)) : [block(muted('暂无符合条件的反馈。'))])];
+    paint();
+    return [block(el('div', { className: 'inbox-filters', role: 'search', 'aria-label': '筛选反馈' }, status,
+      el('span', { className: 'search-box' }, icon('search'), search), toggle, reset, count), options), list];
   }
 
   function needCard(need, planning = false) {
-    if (need.blocked) return block(row(badge('已拦截 · 使用信息不完整', 'rejected'), muted('暂停分析、评审和开发')), el('h2', {}, need.problem),
+    const title = el('div', {}, el('h2', {}, need.problem),
+      el('small', { className: 'feedback-meta' }, el('strong', {}, need.feedbackNumber), date(need.submittedAt)));
+    const criteria = need.acceptanceCriteria;
+    const standards = criteria?.length > 0 && el('details', { className: 'criteria', open: criteria.length <= 3 },
+      el('summary', {}, iconLabel('chevron-right', '交付标准 · ' + criteria.length + ' 条')),
+      criteria.map(c => identity(c.scenario, c.expectedResult)));
+    if (need.blocked) return block(row(badge('已拦截 · 使用信息不完整', 'rejected'), muted('暂停分析、评审和开发')), title,
       identity('使用场景', need.context), traceLink('need:'+need.id), feedbackEvidence(need),
       details('记录用户补充信息', muted('请先与用户确认，再如实记录原话。'),
         submit('确认补齐并继续处理', data => action('complete-assessment', {
@@ -388,13 +366,13 @@ async function openProject(path, installUrl) {
         field('以上信息已向用户确认', input('confirmed', 'on', { type: 'checkbox' })))));
     if (!planning && (need.flow.stage || ['guidance','uncertain'].includes(need.flow.kind))) {
       const repair=need.flow.repairId;
-      return block(el('h2',{},need.problem),handling(need),
+      return block(title, handling(need),
         identity('使用场景',need.context),identity('预期行为',need.outcome),
         identity('影响范围与频率',need.assessment.impact.description+' · '+need.assessment.frequency.description),
-        traceLink('need:'+need.id),feedbackEvidence(need),
+        standards, traceLink('need:'+need.id),feedbackEvidence(need),
         need.flow.kind==='bug' && project.repo && need.flow.open && button('核实代码行为',()=>action('feedback-code',{item:need.id})),
         need.codeCheck && identity('代码核实 · '+need.codeCheck.sha.slice(0,8),need.codeCheck.behaviors.join(' · ')||'暂无充分证据，请人工核实。'),
-        repair && button('打开修复单',()=>navigate('drafts',repair)),
+        repair && button('打开修复单',()=>navigate('defects',repair)),
         !repair && need.flow.open && details('关闭反馈',submit('确认关闭',data=>action('feedback-classify',
           {item:need.id,kind:need.flow.kind,reason:data.get('reason'),close:true}),field('处理结果或关闭原因',input('reason','',{maxLength:1000})))));
     }
@@ -407,13 +385,13 @@ async function openProject(path, installUrl) {
     const approved = project.drafts.some(d => !d.repair && d.decisions.at(-1)?.verdict === 'accepted' &&
       d.versions.at(-1).context.parts.some(p => p.needId === need.id));
     const status = active ? fit[active.verdict] : running ? '正在判断' : decision ? '规划已更新' : '等待判断';
-    return block(el('div', { className: 'card-heading' }, el('h2', {}, need.problem), badge(status, active?.verdict || 'review')),
+    return block(el('div', { className: 'card-heading' }, title, badge(status, active?.verdict || 'review')),
       !planning && handling(need),
       row(badge(need.implementationStatus), badge(need.priorityScore === null ? '优先级待补充' : need.priorityScore + ' / 100')),
       el('div', { className: 'form-grid' }, identity('使用场景', need.context), identity('期望结果', need.outcome)),
       el('div', { className: 'form-grid' }, identity('使用的影响范围', need.assessment?.impact.description || '待用户补充'),
         identity('使用场景的发生频率', need.assessment?.frequency.description || '待用户补充')),
-      need.assessment && details('评分依据', muted('影响范围与频率各 1–5 档，相乘后 × 4，最高 100 分。'),
+      standards, need.assessment && details('评分依据', muted('影响范围与频率各 1–5 档，相乘后 × 4，最高 100 分。'),
         el('blockquote', {}, need.assessment.impact.quote), el('blockquote', {}, need.assessment.frequency.quote)),
       planning && details('更新实现状态', submit('保存实现状态', data => action('set-implementation', {
         ...Object.fromEntries(data), needId: need.id, opportunityId: need.opportunityId, revision: project.revision,
@@ -421,7 +399,7 @@ async function openProject(path, installUrl) {
         el('option', { value: status, selected: status === need.implementationStatus }, status)))),
       field('变更说明', input('reason', '', { maxLength: 240 })),
       field('发布或部署验证链接（已上线必填）', input('release', need.implementation?.release || '', { required: false, type: 'url' })))),
-      need.implementationHistory?.length && details('实现状态历史', need.implementationHistory.map(item =>
+      need.implementationHistory?.length > 0 && details('实现状态历史', need.implementationHistory.map(item =>
         identity(item.status + ' · ' + date(item.at), item.reason + (item.release ? '\n' + item.release : '')))),
       traceLink('need:'+need.id), feedbackEvidence(need),
       !planning && need.opportunityId && button('查看机会 · ' + (project.opportunities.find(o => o.id === need.opportunityId)?.title || '待重新评估'),
@@ -571,21 +549,20 @@ async function openProject(path, installUrl) {
     return reviewState(version.review, draft.questions, version.stale).label;
   }
 
-  function drafts() {
-    if (!project.drafts.length) return block(el('h2', {}, '暂无 PRD 与修复单'),
+  function drafts(items) {
+    if (!items.length) return block(el('h2', {}, '暂无 PRD'),
       muted(inProgress() ? '正在核对反馈、生成方案并评审 PRD…' : '符合规划的需求归集后会自动生成方案与 PRD。'),
       button('查看产品机会', () => navigate('planning')));
-    const draft = project.drafts.find(item => item.id === activeDraft)
-      || project.drafts.findLast(d => !d.supersededBy && !d.decisions.some(r => r.versionId === d.versions.at(-1).id))
-      || project.drafts.at(-1);
+    const draft = items.find(item => item.id === activeDraft) || items.findLast(waiting) || items.at(-1);
+    const label = draft.repair ? '修复单' : 'PRD 草案';
     const latest = draft.versions.at(-1);
     const version = draft.versions.find(item => item.id === versionId) || latest;
     const decision = draft.decisions.find(item => item.versionId === version.id);
-    const picker = el('select', { 'aria-label': 'PRD 草案', onchange: event => {
+    const picker = el('select', { 'aria-label': label, onchange: event => {
       activeDraft = event.target.value;
       versionId = null;
       view();
-    } }, project.drafts.map(item => el('option', {
+    } }, items.map(item => el('option', {
       value: item.id, selected: item.id === draft.id,
     }, draftStatus(item, item.versions.at(-1)) + ' · ' + item.versions.at(-1).sections.title)));
     const versions = el('select', { 'aria-label': '草案版本', onchange: event => {
@@ -635,7 +612,7 @@ async function openProject(path, installUrl) {
       content = [explanation, (!state || state.stale || state.boundary === 'invalid') && article.cloneNode(true), record];
     }
     return [
-      block(el('div', { className: 'form-grid' }, field('PRD 草案', picker), field('版本', versions))),
+      block(el('div', { className: 'form-grid' }, field(label, picker), field('版本', versions))),
       state ? el('section', {
         className: 'panel decision-card', oninput: event => trackDecisionEdit(event.target),
         onclick: event => handleReviewClick(event.target, (_form, changes) =>
@@ -661,73 +638,93 @@ async function openProject(path, installUrl) {
         submit('登记发布并发起回访', data => action('record-release', { draftId: draft.id, versionId: version.id, url: data.get('url') }),
           field('发布验证链接', input('url', '', { type: 'url', placeholder: 'https://…', maxLength: 1500 })))),
       pending && draft.repair && repairControls(draft, version),
-      pending && draft.supersededBy && button('查看合并后的 PRD', () => navigate('drafts', draft.supersededBy)),
+      pending && draft.supersededBy && button('查看合并后的 PRD', () => navigate('prds', draft.supersededBy)),
     ];
   }
 
-  function go({ key,type }) {
+  function go({ key }) {
     const [kind,id,version] = key.split(':');
     if (kind==='prd' || kind==='delivery') {
-      activeDraft=id;
-      versionId=kind==='prd' ? version : project.changes?.find(c=>c.id===version)?.versionId;
-      tab='drafts';
-      view();
-    } else if (kind==='need') navigate('needs',id);
+      const draft = project.drafts.find(d => d.id === id);
+      navigate(draft?.repair ? 'defects' : 'prds', id,
+        kind === 'prd' ? version : project.changes?.find(c => c.id === version)?.versionId);
+    } else if (kind==='need') navigate('feedback',id);
     else navigate('planning',kind==='op' ? id : undefined);
     const control = [...document.querySelectorAll('[data-trace]')].find(b=>b.dataset.trace===key);
     control?.scrollIntoView({block:'center'});
   }
 
+  function editProject() {
+    const sources = sourceEditor(project.sources, Boolean(project.repo));
+    projectDialog('编辑项目信息', '保存修改', async data => {
+      await action('edit-project', { name: data.get('name'), sources: sources.read(), revision: project.revision });
+      show('已更新项目信息。');
+    }, field('项目名称', input('name', project.name, { maxLength: 48, autofocus: true })), sources.controls);
+  }
+
+  function projectBar(write) {
+    const count = project.drafts.filter(d => !d.repair && (write ? waiting(d) : d.pending)).length;
+    const links = available().map(id => el('a', {
+      href: '#' + id, 'aria-current': tab === id ? 'page' : null,
+      onclick: event => {
+        if (tab === id && focusId) {
+          event.preventDefault();
+          navigate(id);
+        }
+      },
+    }, tabs[id], id === 'prds' && count > 0 && el('span', { className: 'count', 'aria-label': count + ' 份待处理' }, count)));
+    const refresh = button(icon('refresh-cw'), () => update());
+    refresh.setAttribute('aria-label', '刷新项目');
+    refresh.title = '刷新项目';
+    const invite = write && new URL(studioPath + '/submit/' + project.id + '/' + project.invite, location.origin).href;
+    const edit = write && button([icon('square-pen'), el('span', {}, '编辑项目信息')], editProject, 'edit-project');
+    if (edit) {
+      edit.title = '编辑项目信息';
+      edit.setAttribute('aria-label', edit.title);
+    }
+    return el('header', { className: 'project-bar' }, el('nav', { className: 'tabs', 'aria-label': '项目栏目' }, links),
+      row(edit, write && button('复制 Studio 链接', () => copy(invite, '已复制 Studio 链接。')),
+        write && el('a', { className: 'button primary', href: invite, target: '_blank', rel: 'noreferrer' }, '打开 Studio'), refresh));
+  }
+
+  function readOnly() {
+    if (tab === 'feedback') return block(el('h2', {}, '反馈收件箱'), project.needs.length
+      ? project.needs.map(need => row(el('span', {}, need.problem), badge(need.implementationStatus), traceLink('need:' + need.id)))
+      : muted('暂无反馈。'));
+    if (tab === 'prds' || tab === 'defects') {
+      const label = tab === 'defects' ? '修复单' : 'PRD';
+      const items = project.drafts.filter(d => d.repair === (tab === 'defects'));
+      return block(el('h2', {}, label), items.length
+        ? items.map(draft => details(draft.title, traceLink('prd:' + draft.draftId + ':' + draft.versionId),
+        Object.entries(sections).map(([key, label]) => identity(label, draft[key])),
+        discussion(draft.draftId, draft.versionId, draft.questions, draft.pending)))
+        : muted('暂无' + label + '。'));
+    }
+    return block(el('h2', {}, '产品规划'), project.goals.map((title, i) =>
+      row(el('h3', {}, title), traceLink(project.trace.items.filter(r => r.type === '产品目标')[i].key))),
+      project.plans.flatMap(plan => plan.sources.map(source => identity(source.title || source.path, source.text))));
+  }
+
+  function defects() {
+    const reports = project.needs.filter(n => n.flow.kind === 'bug');
+    const repairs = project.drafts.filter(d => d.repair);
+    const pending = reports.filter(n => !n.flow.repairId && n.flow.open);
+    return [block(el('h2', {}, '缺陷管理'), muted('待确认 ' + pending.length + ' · 修复单 ' + repairs.length),
+      !reports.length && muted('暂无缺陷。用户提交的缺陷会在这里等待确认。'),
+      reports.length > pending.length && details('已处理报告', reports.filter(n => !pending.includes(n))
+        .map(n => row(button(n.problem, () => navigate('feedback', n.id)), badge(n.flow.stage),
+          n.flow.repairId && button('查看修复单', () => navigate('defects', n.flow.repairId)))))),
+      ...pending.map(n => needCard(n)), repairs.length > 0 && drafts(repairs)];
+  }
+
   function view() {
-    const tools = el('div');
     const write = project.permissions.includes('project.write');
-    function bind() {
-      mountTrace(tools,{
-        root:document,trace:{...project.trace,projectId:project.id},switchProject,initial,
-        search:query=>api('/trace-search',{workspace:project.workspace_id,query}),
-        ...(write && { go, assess:()=>api(path+'/trace-assess',{}),resolve:(id,reason)=>action('trace-resolve',{id,reason}) }),
-      });
-      initial=null;
-    }
-    const homeUrl = workspacePath + '/?workspace=' + encodeURIComponent(project.workspace_id);
-    const back = el('a', { className: 'back', href: homeUrl }, iconLabel('arrow-left', '切换项目'));
-    const openSettings = async page => {
-      const space = (await api('/workspaces')).find(w => w.id === project.workspace_id);
-      if (!space?.permissions || (page === 'members' && !space.members)) return update();
-      settings(space, () => update(), page);
-    };
-    if (!project.permissions.includes('project.write')) {
-      const deliver = project.permissions.includes('project.deliver');
-      render(back, tools, heading(project.name, project.label, button('角色权限', () => openSettings('roles'))),
-        project.permissions.includes('member.manage') ? button('成员与权限', () => openSettings('members')) : null,
-        block(el('h2', {}, '产品规划'), project.goals.map((title,i) => row(el('h3', {}, title),traceLink(project.trace.items.filter(r=>r.type==='产品目标')[i].key))),
-          project.plans.flatMap(plan => plan.sources.map(source => identity(source.title || source.path, source.text)))),
-        block(el('h2', {}, '用户需求'), project.needs.length
-          ? project.needs.map(need => row(el('span', {}, need.problem), badge(need.implementationStatus),traceLink('need:'+need.id))) : muted('暂无需求')),
-        block(el('h2', {}, 'PRD'), project.drafts.length
-          ? project.drafts.map(draft => details(draft.title, traceLink('prd:'+draft.draftId+':'+draft.versionId), Object.entries(sections).map(([key, label]) => identity(label, draft[key])),
-            discussion(draft.draftId, draft.versionId, draft.questions, draft.pending)))
-          : muted('暂无 PRD')),
-        block(el('h2', {}, '交付记录'), (project.changes || []).map(change =>
-          el('a', { href: change.pull.url, target: '_blank', rel: 'noreferrer' }, '工程变更 #' + change.pull.number + ' · ' + change.pull.state)),
-          deliver && project.takeover && button('刷新交付进度', () => action('refresh-delivery', {})),
-          deliver && project.approved.map(draft => button('复制工程变更指令 · ' + draft.title, () => navigator.clipboard.writeText(
-            '通过 RoleUnion MCP 为项目 ' + project.id + ' 的 PRD ' + draft.draftId + ' 版本 ' + draft.versionId + ' 起草工程变更。')))),
-        deliver ? mcpConnection(installUrl) : null);
-      bind();
-      return;
-    }
-    const invite = new URL(studioPath + '/submit/' + project.id + '/' + project.invite, location.origin).href;
-    const currentPlan = project.plans.find(item => item.id === project.planId);
-    const waiting = project.drafts.filter(d => !d.supersededBy && !d.decisions.some(r => r.versionId === d.versions.at(-1).id));
-    const tabs = [
-      ['planning', 'target', '产品规划', project.goals.filter(g => g.status === 'active').length],
-      ['needs', 'messages-square', '反馈收件箱', project.needs.filter(pending).length],
-      ['drafts', 'file-text', 'PRD 与修复单', waiting.length],
-      ['settings', 'settings-2', '项目设置'],
-    ];
+    const blocked = project.needs.filter(n => n.blocked).length;
     let content;
-    if (tab === 'planning') {
+    if (tab === 'delivery') content = deliveryPanel(project, action, write, navigate);
+    else if (!write) content = readOnly();
+    else if (tab === 'planning') {
+      const currentPlan = project.plans.find(item => item.id === project.planId);
       const plans = sourceEditor(project.sources, Boolean(project.repo));
       const board = opportunityBoard(project, action, navigate, needCard, implementation, focusId);
       content = focusId ? [button('返回产品规划', () => navigate('planning')), ...board] :
@@ -735,66 +732,53 @@ async function openProject(path, installUrl) {
         identity('生效规划版本', currentPlan.id.slice(0, 8) + ' · ' + date(currentPlan.createdAt)),
         details('查看生效的规划正文', ...currentPlan.sources.map(source =>
           identity(source.path || source.title, source.text))),
-        project.permissions.includes('project.write') && submit(iconLabel('save', '保存规划'), () => action('refresh', { sources: plans.read() }), plans.controls),
-        project.repo && project.permissions.includes('project.write') && button(iconLabel('refresh-cw', '刷新当前仓库与规划'), () => action('refresh', {})))),
+        submit(iconLabel('save', '保存规划'), () => action('refresh', { sources: plans.read() }), plans.controls),
+        project.repo && button(iconLabel('refresh-cw', '刷新当前仓库与规划'), () => action('refresh', {})))),
         ...board];
       if (project.canUndoGroup) content.unshift(button('撤销最近一次改动拆并', () => action('undo-group', {})));
-    } else if (tab === 'needs' && focusId) {
-      content = [button('返回反馈收件箱', () => navigate('needs')), ...project.needs.filter(n => n.id === focusId).map(n => needCard(n))];
-    } else if (tab === 'needs') {
+    } else if (tab === 'feedback' && focusId) {
+      content = [button('返回反馈收件箱', () => navigate('feedback')), ...project.needs.filter(n => n.id === focusId).map(n => needCard(n))];
+    } else if (tab === 'feedback') {
       content = inbox();
-    } else if (tab === 'drafts') {
-      content = drafts();
-    } else {
-      content = [row(project.permissions.includes('member.manage') && button('成员与权限', () => openSettings('members')),
-        button('角色权限', () => openSettings('roles'))),
-        repositoryPanel(project, action, installUrl), deleteControl(project, () => location.assign(homeUrl))];
+    } else if (tab === 'prds') content = drafts(project.drafts.filter(d => !d.repair));
+    else if (tab === 'defects') content = defects();
+    else content = repositoryPanel(project, action, session.installUrl);
+    const panel = el('div', { className: 'panels', oninput: event => {
+      if (!event.target.closest('.decision-card, .inbox-filters')) event.currentTarget.dataset.edited = '';
+    } }, write && blocked > 0 && tab === 'feedback' && !focusId && el('div', { className: 'blocking-banner' },
+      iconLabel('circle-alert', blocked + ' 条反馈缺少使用信息，已暂停后续处理。'),
+      button('查看待补齐反馈', () => { needFilter = 'blocked'; kindFilter = severityFilter = query = ''; view(); })), content);
+    workspaceView({ session, spaces, space, project }, [projectBar(write), panel], {
+      trace: { ...project.trace, projectId: project.id }, initial,
+      ...(write && { go, assess: () => api(path + '/trace-assess', {}),
+        resolve: (id, reason) => action('trace-resolve', { id, reason }) }),
+    });
+    if (initial) {
+      const url = new URL(location.href);
+      url.searchParams.delete('record');
+      history.replaceState(null, '', url);
+      initial = null;
     }
-    const blocked = project.needs.filter(n => n.blocked).length;
-    render(el('div', { className: 'studio-shell' }, el('aside', { className: 'studio-sidebar' }, back,
-      el('div', { className: 'sidebar-project' }, icon('folder'), el('strong', {}, project.name)), muted('产品工作区'),
-      el('nav', { className: 'tabs', 'aria-label': '项目功能' }, tabs.map(([id, symbol, title, count]) =>
-        el('button', { type: 'button', 'aria-current': tab === id ? 'page' : undefined, onclick: () => {
-          navigate(id);
-        } }, icon(symbol), title, count === undefined ? '' : el('span', {}, count)))),
-      el('div', { className: 'sidebar-status' }, badge(project.repo ? '仓库已关联' : '仓库未关联', project.repo ? 'accepted' : 'review'),
-        muted(project.takeover?.pull.state === 'merged' ? '完整治理' : '需求治理'))), el('section', { className: 'studio-main' },
-      heading(project.name, project.repo ? project.repo.name + ' · ' + project.branch + ' · ' + project.sha.slice(0, 8) : '尚未连接仓库 · 可收集需求并判断规划符合度',
-        row(button(iconLabel('refresh-cw', '刷新'), () => update()), button(iconLabel('copy', '复制需求链接'), async () => {
-          await navigator.clipboard.writeText(invite);
-          show('已复制需求链接。');
-        }, 'primary'), el('a', { href: invite, target: '_blank', rel: 'noreferrer' }, iconLabel('external-link', '打开用户入口')))),
-      tools, el('div', { className: 'workspace-summary' }, identity('待复盘目标', project.goals.filter(g => g.review.events.length).length),
-        identity('待处理 PRD', waiting.filter(d => !d.repair).length), identity('已投入机会', project.opportunities.filter(o => o.stage === '投入').length),
-        identity('已采纳 PRD', project.drafts.filter(d => !d.repair && d.decisions.at(-1)?.verdict === 'accepted').length)),
-      blocked > 0 && el('div', { className: 'blocking-banner' }, iconLabel('circle-alert', blocked + ' 条需求缺少使用信息，已暂停后续处理。'), button('查看待补齐需求', () => { needFilter = 'blocked'; tab = 'needs'; view(); })),
-      !project.repo && el('div', { className: 'connection-banner' }, '仓库未关联，代码分析与治理同步已停止。历史记录仍可查看。'),
-      el('div', { className: 'panels', oninput: event => {
-        if (!event.target.closest('.decision-card')) event.currentTarget.dataset.edited = '';
-      } }, content))));
-    bind();
+    const selected = document.querySelector('.project-bar [aria-current]');
+    const strip = selected.parentElement;
+    strip.scrollLeft = selected.offsetLeft - (strip.clientWidth - selected.offsetWidth) / 2;
   }
 
-  await update();
+  watch(project);
+  view();
+  window.addEventListener('hashchange', () => {
+    document.querySelector('dialog[open]')?.close();
+    tab = currentTab();
+    navigate(tab);
+  });
 }
 
 export async function openManager() {
-  document.body.classList.add('manager-page');
   const session = await api('/session').catch(error => {
     if (error.status === 401) return null;
     throw error;
   });
-  if (!session) {
-    render(el('section', { className: 'welcome panel' }, el('h1', {}, '围绕产品目标，决定下一步投入'),
-      muted('对照用户反馈、产品规划和现有代码选择方案，交付后验证目标进展。'),
-      el('a', { className: 'primary button', href: workspacePath + '/api/auth/login' +
-        (currentPath.startsWith('/projects/') ? '?project=' + encodeURIComponent(currentPath.split('/')[2]) : '') }, iconLabel('log-in', '使用 GitHub 登录'))));
-    return;
-  }
-  document.querySelector('#session').replaceChildren(row(el('span', {}, session.login), button(iconLabel('log-out', '退出'), async () => {
-    await api('/auth/logout', {});
-    location.assign(workspacePath + '/');
-  })));
-  if (currentPath.startsWith('/projects/')) await openProject(currentPath, session.installUrl);
-  else await home(session.installUrl);
+  if (!session) return signIn();
+  if (currentPath.startsWith('/projects/')) await openProject(currentPath, session);
+  else await home(session);
 }

@@ -386,7 +386,10 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       assert.equal((await fetch(address + studio + path)).status, 200, path);
       assert.equal((await fetch(address + workspace + path)).status, 404, path);
     }
-    for (const path of ['/pm.js', '/app.js', '/api/projects', '/api/auth/login', '/mcp', '/projects/' + randomUUID()]) {
+    for (const path of ['/workspace.js', '/workspace.css']) {
+      assert.equal((await request(path)).status, 200, path);
+    }
+    for (const path of ['/pm.js', '/app.js', '/workspace.js', '/workspace.css', '/api/projects', '/api/auth/login', '/mcp', '/projects/' + randomUUID()]) {
       assert.equal((await fetch(address + studio + path)).status, 404, path);
     }
     assert.equal((await fetch(address + workspace + '/login')).status, 404);
@@ -457,6 +460,8 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await api('/projects', { cookie: participant, expected: 401 });
     assert.equal((await request(invite, { headers: { cookie: participant } })).status, 200);
     const feedback = (path, options) => api(path, { cookie: participant, ...options });
+    await api(invite + '/conversations', { expected: 401 });
+    assert.deepEqual(await feedback(invite + '/conversations'), []);
     assert.deepEqual(await feedback(invite), { name: 'Store', userId: 'password:participant@example.org', login: 'participant@example.org', latest: null, followups: [] });
 
     async function submit(text, followup = false) {
@@ -495,6 +500,10 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     }
     const a = await submit(refundAnswer, true);
     const pool = await when(p => p.needs[0]?.work.status === 'done');
+    assert.equal(pool.needs[0].feedbackNumber, 'FB-0001');
+    assert.deepEqual(await feedback(invite + '/conversations'), [{
+      conversationId: a, submittedAt: pool.needs[0].submittedAt, problem: refundRequest, status: pool.needs[0].implementationStatus,
+    }]);
     assert(pool.needs[0].opportunity && pool.needs[0].analysis);
     assert.equal(pool.opportunities[0].stage,'评估');
     assert.equal(pool.drafts.length,1);
@@ -843,6 +852,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     for (const part of combinedVersion.context.parts)
       assert(history.find(row=>row.key==='need:'+part.needId).links.includes(prdKey));
     const lookup = (cookie,query) => api('/trace-search',{cookie,body:{workspace:'owner',query}});
+    assert((await lookup(cookie, 'Finance FB-0001')).hits.some(hit => hit.key === 'need:' + pool.needs[0].id));
     assert((await lookup(cookie,combinedVersion.id)).hits.some(hit=>hit.key===prdKey));
     assert(combinedVersion.context.parts.every(p=>p.part.change==='Refunds'));
     await act('decide-draft',{...review,verdict:'accepted',reason:'Duplicate'},409);
@@ -920,6 +930,11 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.equal((await passwordRequest('participant@example.org', 'different-password')).status, 401);
     let author = await emailLogin('participant@example.org');
     const visitor = await emailLogin('visitor@example.org');
+    assert.deepEqual(await api(invite + '/conversations', { cookie: visitor }), []);
+    const submissions = await api(invite + '/conversations', { cookie: author });
+    assert(submissions.length > 1);
+    assert.equal(submissions.at(-1).conversationId, a);
+    assert.deepEqual(submissions.map(item => item.submittedAt), submissions.map(item => item.submittedAt).sort().reverse());
     const respond = invite + '/conversations/' + a + '/respond';
     const reply = { followupId: pending[0].id, result: '仍未解决', note: 'Manual corrections required' };
     assert.equal((await api(invite, { cookie: visitor })).followups.length, 0);

@@ -24,6 +24,7 @@ export function priorityScore(assessment) {
 
 // Original submissions retain their IDs and storage location. All new reports enter needs.
 export const feedbackItems = project => project.bugs?.length ? project.needs.concat(project.bugs) : project.needs;
+export const feedbackNumber = index => 'FB-' + String(index + 1).padStart(4, '0');
 export const archivedFeedback = (project, need) => archived(opportunityFor(project, need));
 
 export function implementationStatus(project, need) {

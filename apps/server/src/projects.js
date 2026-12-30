@@ -15,7 +15,7 @@ import { inventoryScope } from './repositoryInventory.js';
 import { pendingProduct, freshDraft, requireCurrentEvidence, prepareDraft, suggestDraftRevision, reviseDraft,
   decideProduct, withdrawEmptyDrafts } from './proposalDraft.js';
 import { collectCode, complaint } from './analysis.js';
-import { archivedFeedback, feedbackItems, requirementView, implementationStatuses, hasAssessment, requireAssessment, assessmentSchema } from './requirements.js';
+import { archivedFeedback, feedbackItems, feedbackNumber, requirementView, implementationStatuses, hasAssessment, requireAssessment, assessmentSchema } from './requirements.js';
 import { HttpError, requireThat } from './http.js';
 import { changeInput, proposeChange, proposeTakeover, refreshPull, takeoverInput } from './governance.js';
 
@@ -100,18 +100,21 @@ function activeCandidates(project) {
   return candidates;
 }
 
+function feedbackOutcome(project, need) {
+  const flow = flowFor(project, need);
+  let status;
+  if (flow.stage) status = flow.stage === '待确认' ? 'reported' : flow.stage;
+  else if (['uncertain', 'guidance'].includes(flow.kind)) status = 'queued';
+  else status = requirementView(project, need).implementationStatus;
+  return { problem: need.problem, status };
+}
+
 function publicConversation(conversation, project) {
   return {
     id: conversation.id, messages: conversation.messages,
     proposed: conversation.proposed, proposalId: conversation.proposalId,
     submitted: Boolean(conversation.items),
-    outcomes: conversation.items?.map(({ id }) => {
-      const need = find(feedbackItems(project), id);
-      const flow = flowFor(project,need);
-      if (flow.stage) return {problem:need.problem,status:flow.stage==='待确认'?'reported':flow.stage};
-      if (flow.kind==='uncertain' || flow.kind==='guidance') return {problem:need.problem,status:'queued'};
-      return { problem: need.problem, status: requirementView(project, need).implementationStatus };
-    }),
+    outcomes: conversation.items?.map(({ id }) => feedbackOutcome(project, find(feedbackItems(project), id))),
   };
 }
 
@@ -169,7 +172,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       goals: project.goals.map(goal => goal.versions.at(-1).title),
       drafts: project.drafts.map(draft => {
         const version = draft.versions.at(-1);
-        return { ...version.sections, draftId: draft.id, versionId: version.id,
+        return { ...version.sections, draftId: draft.id, versionId: version.id, repair: Boolean(draft.repair),
           pending: !draft.supersededBy && !draft.decisions.some(d => d.versionId === version.id), questions: draft.questions };
       }),
       needs: feedbackItems(project).filter(n=>n.kind!=='bug').map(need => ({ id: need.id, problem: need.problem, implementation: need.implementation,
@@ -179,7 +182,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
     return { ...rest, ...summary, repo, branch, sha, multiRepository: Boolean(inventoryScope(repo)),
       opportunities,
       goals: project.goals.map(goal => ({ ...goal, review: reviewData(project, goal) })),
-      needs: feedbackItems(project).map(need => ({ ...requirementView(project, need), flow:flowFor(project,need),
+      needs: feedbackItems(project).map((need, index) => ({ ...requirementView(project, need), feedbackNumber: feedbackNumber(index), flow:flowFor(project,need),
         link: accepted(project, need) ? activeLink(project, need) : null,
         opportunity: accepted(project, need) && !activeLink(project, need)?.primary })),
       drafts: project.drafts.map(draft => ({ ...draft, versions: draft.versions.map(version => ({ ...version,
@@ -529,6 +532,13 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       const project = invited(projectId, invite);
       return { name: project.name, userId: user.id, login: user.login, followups: pendingFollowups(project, user.id),
         latest: project.conversations.findLast(c => c.userId === user.id)?.id ?? null };
+    },
+    submittedFeedback(userId, projectId, invite) {
+      const project = invited(projectId, invite);
+      const owned = new Set(project.conversations.filter(c => c.userId === userId && c.items).map(c => c.id));
+      return feedbackItems(project).filter(n => owned.has(n.conversationId)).reverse().map(n => ({
+        conversationId: n.conversationId, submittedAt: n.submittedAt, ...feedbackOutcome(project, n),
+      }));
     },
     respond(userId, projectId, invite, conversationId, body, key) {
       return mutate(() => invited(projectId, invite), 'submitter/' + userId + '/' + key, 'respond/' + conversationId, project => {
