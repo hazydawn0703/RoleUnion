@@ -9,9 +9,64 @@ import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { openCachedGit } from '../apps/server/src/gitCache.js';
 import { createGitLabSsh } from '../apps/server/src/gitlab.js';
+import { sshGit } from '../apps/server/src/sshGit.js';
 import { measureAnalysis, measureRepository } from '../apps/server/src/analysisMetrics.js';
 
 const remote = 'ssh://git@gitlab.example.com:7999/team/app.git';
+
+function mockGit(...failures) {
+  const calls = [];
+  const git = sshGit('identity', 'hosts', (program, args, options, callback) => {
+    calls.push({ program, args, options });
+    const failure = failures.shift();
+    queueMicrotask(() => callback(failure, failure ? 'partial output' : 'current head', failure?.stderr));
+    return { stdin: { on() {}, end() {} } };
+  });
+  return { git, calls };
+}
+
+test('ls-remote retries a timeout or interrupted SSH connection once with the same identity and ref', async () => {
+  const args = ['ls-remote', '--symref', '--exit-code', remote, 'HEAD'];
+  for (const failure of [{ killed: true }, { stderr: 'ssh: connect to host example: Connection timed out' },
+    { stderr: 'kex_exchange_identification: read: Connection reset by peer' }, { code: 'ECONNRESET' }]) {
+    const { git, calls } = mockGit(failure);
+    assert.equal(await git(args), 'current head');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].options.timeout, 20_000);
+    assert.deepEqual(calls[1], calls[0]);
+  }
+});
+
+test('ls-remote fails closed after two attempts, without exposing diagnostics or retrying access denials', async () => {
+  const timeout = { killed: true, stderr: remote };
+  const dropped = { stderr: 'Connection closed by private-host' };
+  const denied = { stderr: 'git@private-host: Permission denied (publickey).' };
+  for (const [failures, status, detail] of [
+    [[timeout, timeout], 504, /远端.*超时/],
+    [[dropped, dropped], 502, /连接中断/],
+    [[denied], 403, /权限/],
+    [[{ stderr: 'Host key verification failed.\nConnection closed by private-host' }], 403, /权限/],
+    [[{ stderr: 'fatal: Could not read from remote repository.' }], 403, /权限/],
+    [[timeout, denied], 403, /权限/],
+  ]) {
+    const { git, calls } = mockGit(...failures);
+    await assert.rejects(git(['ls-remote', remote, 'HEAD']), error => {
+      assert.equal(error.status, status);
+      assert.match(error.message, detail);
+      assert.doesNotMatch(error.message, /private-host|gitlab\.example|partial output/);
+      return true;
+    });
+    assert.equal(calls.length, failures.length);
+  }
+});
+
+test('fetch, push and local Git commands keep their timeouts and never retry', async () => {
+  for (const [command, timeout] of [['fetch', 45 * 60_000], ['push', 90_000], ['cat-file', 90_000]]) {
+    const { git, calls } = mockGit({ killed: true, stderr: 'Connection reset by peer' });
+    await assert.rejects(git([command]), { status: 504 });
+    assert.deepEqual(calls.map(call => call.options.timeout), [timeout]);
+  }
+});
 
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'roleunion-cache-test-'));

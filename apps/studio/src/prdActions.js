@@ -21,7 +21,8 @@ export function decisionPanel(review, hintId, syncPrd = false) {
     + (review.ready ? '<p data-edit-warning hidden>改动尚未评审，请先生成新版本或撤销改动。</p>'
       : '<div class="approval-note">' + escape(review.reason) + '</div>') + '</div>'
     + '<div class="actions" data-decisions><button class="primary" data-accept aria-describedby="' + id
-    + '" type="submit" value="accepted"' + (review.ready ? '' : ' disabled') + '>采纳并投入</button>'
+    + '" aria-live="polite"' + (syncPrd ? ' data-check-repository' : '')
+    + ' type="submit" value="accepted"' + (review.ready ? '' : ' disabled') + '>采纳并投入</button>'
     + '<button type="button" data-decide value="deferred">暂缓观察</button>'
     + '<button type="button" data-decide value="rejected">不采纳并归档</button></div>'
     + '<small>' + (syncPrd ? '采纳后会自动将本版正式 PRD 提交到仓库默认分支。' : '采纳仅确认本版 PRD 和方案投入。')
@@ -277,6 +278,18 @@ export function handleReviewClick(target, generate, save) {
   else if (button.dataset.reviewJump) jumpToReview(button);
   else return false;
   return true;
+}
+
+export function withPrdAcceptance(control, work) {
+  const progress = control.hasAttribute('data-check-repository') ? '正在核对仓库与需求变化…' : '正在核对需求并采纳…';
+  return withPrdLock(control, progress, async () => {
+    control.setAttribute('aria-busy', 'true');
+    try {
+      return await work(label => { control.textContent = label; });
+    } finally {
+      control.removeAttribute('aria-busy');
+    }
+  });
 }
 
 export function withPrdReview(control, work, progress = '正在重新评审…') {

@@ -113,9 +113,15 @@
   border-top-color: var(--accent); border-radius: 50%;
   animation: prd-review-spin .9s linear infinite;
 }
+.decision-card [data-accept][aria-busy="true"] { opacity: 1; cursor: progress; }
+.decision-card [data-accept][aria-busy="true"]::before {
+  content: ""; display: inline-block; vertical-align: -.1em; margin-inline-end: .4em;
+  width: .85em; height: .85em; border-radius: 50%; border: 2px solid currentColor;
+  border-right-color: transparent; animation: prd-review-spin .9s linear infinite;
+}
 @keyframes prd-review-spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) {
-  .review-progress > span { animation: none; }
+  .review-progress > span, .decision-card [data-accept][aria-busy="true"]::before { animation: none; }
 }
 .issue-copy:last-child { grid-column: 2 / -1; }
 .decision-card .advice-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: .7rem; }

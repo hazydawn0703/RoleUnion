@@ -1,7 +1,7 @@
 import { feedbackControls, feedbackFilters, feedbackInput, filterView, quickViews } from './feedbackControls.js';
 import { copy, home, mcpConnection, projectDialog, signIn, workspaceView } from './workspace.js';
 import { decisionBrief, readingText, reviewChecklist, reviewState, solutionSummary } from './solutionFields.js';
-import { decisionChanges, decisionPanel, handleReviewClick, productResults, trackDecisionEdit, withPrdReview } from './prdActions.js';
+import { decisionChanges, decisionPanel, handleReviewClick, productResults, trackDecisionEdit, withPrdAcceptance, withPrdReview } from './prdActions.js';
 import { api, badge, block, button, currentPath, date, details, el, field, icon, iconLabel, identity, input, muted, row, show, studioPath, submit, textarea } from './ui.js';
 
 import { goalBoard, opportunityBoard, describe, prepareDraft } from './goals.js';
@@ -528,7 +528,11 @@ async function openProject(path, session) {
         const verdict = event.submitter.value;
         const reason = form.elements.namedItem('reason')?.value.trim();
         form.inert = true;
-        try { await action('decide-draft', { ...ref, verdict, reason }); }
+        const decide = () => action('decide-draft', { ...ref, verdict, reason });
+        try {
+          if (verdict === 'accepted') await withPrdAcceptance(event.submitter, decide);
+          else await decide();
+        }
         catch (error) { show(error.message, true); }
         finally { form.inert = false; }
       },
