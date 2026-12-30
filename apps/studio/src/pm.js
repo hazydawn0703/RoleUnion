@@ -632,7 +632,7 @@ async function openProject(path, installUrl) {
       const record = el('template', { 'data-trace-detail': recordKey });
       record.content.append(el('div', { className: 'prd-record' }, article,
         version.rationale && identity('投入理由', reading(version.rationale)), brief, provenance));
-      content = [explanation, (!state || state.stale) && article.cloneNode(true), record];
+      content = [explanation, (!state || state.stale || state.boundary === 'invalid') && article.cloneNode(true), record];
     }
     return [
       block(el('div', { className: 'form-grid' }, field('PRD 草案', picker), field('版本', versions))),
@@ -646,7 +646,7 @@ async function openProject(path, installUrl) {
         : (!state.ready || state.scope) && el('div', { innerHTML: reviewChecklist(state, {
           editable: true, manager: project.permissions.includes('member.manage'),
         }) }),
-      decisionEditor(draft, version, state), teamDiscussion(draft, version, state), content,
+      state.boundary !== 'invalid' && decisionEditor(draft, version, state), teamDiscussion(draft, version, state), content,
       !state.stale && decisionControls(draft, version, state))
       : block(header, updating && el('p', { role: 'status' }, '正在核对最新反馈，完成后会自动更新此页。'), content,
         delivery && el('a', { href: delivery.url, target: '_blank', rel: 'noreferrer' }, '工程变更 PR #' + delivery.number),

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { requireThat } from './http.js';
+import { HttpError, requireThat } from './http.js';
+export { boundaryStatus } from '../../studio/src/boundaryStatus.js';
+
+export class BoundaryReviewError extends HttpError {}
 
 const issueId = z.string().regex(/^R[1-9]\d*$/);
 const text = z.string().trim().min(1).max(1500);
@@ -40,7 +43,7 @@ export function reviewBoundary({ solutions, previous, scopeChanged = false, over
     decisions.set(id, { id, problem, answer });
   }
   return {
-    round:review ? (prior?.round ?? 1) + 1 : 1, scopeChanged,
+    round:prior ? prior.round + 1 : open.length ? 2 : 1, scopeChanged,
     changes:[...new Set((solutions ?? []).flatMap(s => s.changes))],
     decisions:[...decisions.values()], open, closed:prior?.closed ?? [],
     suggestions:prior?.suggestions ?? [], followUps:prior?.followUps ?? [],

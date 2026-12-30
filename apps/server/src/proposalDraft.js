@@ -5,6 +5,7 @@ import { activeLink, goalSnapshot } from './goals.js';
 import { requireThat } from './http.js';
 import { opportunityBoard, strategyKey } from './opportunities.js';
 import { decideOpportunity, invest, paused, recommend } from './portfolio.js';
+import { boundaryStatus } from './reviewBoundary.js';
 import { unresolved } from './productRules.js';
 import { feedbackItems, priorityScore, requireAssessment } from './requirements.js';
 import { selection } from './solutions.js';
@@ -95,15 +96,24 @@ function revisedSections(version, input) {
   return draftSections.parse({ ...input, acceptance: version.sections.acceptance });
 }
 
+function checkedBoundary(version) {
+  const status = boundaryStatus(version.review);
+  requireThat(status !== 'invalid', 409, '本版需求边界评审记录异常，请联系管理员核查。');
+  return status;
+}
+
 export async function suggestDraftRevision(version, suggest, { selection, overrides }) {
+  checkedBoundary(version);
   const { blockers, recommendations, scope } = version.review;
+  requireThat(blockers.length, 409, '当前版本没有需要修订的 AI 评审问题。');
   const result = await suggest({ ...reviewInput(version.context, version.sections), blockers, recommendations, scope, selection, overrides });
   return { recommendations: result.recommendations, sections: revisedSections(version, result.sections) };
 }
 
 export async function reviseDraft(version, input, by, review, { selection, overrides }) {
+  const supplemental = checkedBoundary(version) === 'missing' && !selection && !overrides?.length;
   const sections = revisedSections(version, input);
-  requireThat(Object.keys(sections).some(key => sections[key] !== version.sections[key]), 409, '请先修改 PRD 正文。');
+  requireThat(supplemental || Object.keys(sections).some(key => sections[key] !== version.sections[key]), 409, '请先修改 PRD 正文。');
   const result = await review({ ...reviewInput(version.context, sections), selection, overrides,
     previous: { sections: version.sections, review: version.review } });
   return { ...version, by, edited: true, id: randomUUID(), at: new Date().toISOString(), sections, review: result };
@@ -130,7 +140,7 @@ export async function prepareDraft(project, input, by, { advise, generate, revie
     return rows.length === ids.size && rows.every(o => ids.has(o.id));
   });
   const last = same?.versions.at(-1);
-  if (last && freshDraft(project, last, board) && !last.review.blockers.length && requests.every(r =>
+  if (last && checkedBoundary(last) === 'verified' && freshDraft(project, last, board) && !last.review.blockers.length && requests.every(r =>
     !r.selected || r.selected.join() === last.context.opportunities.find(o => o.id === r.opportunityId).selected.join())) {
     return { id: same.id, versionId: last.id, shared: true };
   }
@@ -185,7 +195,10 @@ export function decideProduct(project, board, version, body, by) {
   }).parse(body);
   requireThat(verdict === 'accepted' || reason, 422, '请填写暂缓或不采纳的原因。');
   const rationale = reason || '采纳本版 PRD 及所选方案。';
-  if (verdict === 'accepted') requireThat(!version.review.blockers.length, 409, '请先解决 AI 评审中的阻塞问题并重新评审。');
+  if (verdict === 'accepted') {
+    requireThat(checkedBoundary(version) === 'verified', 409, '本版尚未完成需求边界评审，请先补评。');
+    requireThat(!version.review.blockers.length, 409, '请先解决 AI 评审中的阻塞问题并重新评审。');
+  }
   for (const scope of version.context.opportunities) {
     const view = board.find(o => o.id === scope.id);
     if (verdict === 'accepted') {

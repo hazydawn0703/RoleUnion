@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { HttpError, requireThat } from './http.js';
 import { ModelHttpError } from './llmAccess.js';
 
-import { adjudicate, boundaryRules, compareEvidence, reviewBoundary, reviewSchema, revisionOverrides } from './reviewBoundary.js';
+import { adjudicate, BoundaryReviewError, boundaryStatus, boundaryRules, compareEvidence, reviewBoundary, reviewSchema, revisionOverrides } from './reviewBoundary.js';
 export { revisionOverrides };
 
 import { solution, proposals, selection, choose, propose, reuse } from './solutions.js';
@@ -40,9 +40,21 @@ function adviceItem({ recommendation, options }) {
 const optionalText = z.string().trim().max(1500);
 const selectedAdvice = z.object({
   index: z.int().nonnegative(), recommendation: note, decision: optionalText, answer: optionalText,
-}).strict().refine(item => !!item.decision === !!item.answer);
+  custom: z.literal(true).optional(),
+}).strict().refine(item => item.custom ? !item.decision && !!item.answer : !!item.decision === !!item.answer);
 export const revisionSelection = z.array(selectedAdvice)
   .min(1).max(10).refine(items => new Set(items.map(item => item.index)).size === items.length).optional();
+
+export function needsDecisionManager(scope, selection) {
+  if (!Array.isArray(scope?.open) || !Array.isArray(scope.decisions) || !Array.isArray(selection)) return false;
+  if (scope.open.some(issue => issue?.escalated)) return true;
+  return selection.some(item => {
+    if (!Number.isInteger(item?.index) || typeof item.answer !== 'string' || !item.answer.trim()) return false;
+    const issue = scope.open[item.index];
+    return issue?.id && scope.decisions.some(d => d?.id === issue.id && d.answer !== item.answer.trim());
+  });
+}
+
 const review = reviewSchema(resolution);
 const revisionRules = [
   '每项 recommendation 用一到两句给出具体改法、建议的默认选择及理由，尽量不超过 100 字，避免仅要求补充说明或请人确认。',
@@ -69,6 +81,7 @@ function confirmedBatch(selected, blockers, recommendations) {
 }
 
 export async function reviewDraft(model, { sections, solutions, needs, evidence, previous, scopeChanged, selection, overrides }) {
+  requireThat(boundaryStatus(previous?.review) !== 'invalid',409,'本版需求边界评审记录异常，请联系管理员核查。');
   const batch = confirmedBatch(selection, previous?.review?.blockers ?? [], previous?.review?.recommendations);
   const boundary = reviewBoundary({ solutions, previous, scopeChanged, overrides:revisionOverrides.parse(overrides) }, batch);
   const before = Object.fromEntries(Object.entries(previous?.sections ?? {})
@@ -77,14 +90,28 @@ export async function reviewDraft(model, { sections, solutions, needs, evidence,
   const input = { sections, solutions, needs, evidence, boundary, before, applied };
   const { keys, added } = compareEvidence(input, previous?.review?.scope);
   boundary.newEvidence = added;
-  const result = await model('prd-review', [
-    '独立评审这份尚未批准的 PRD。逐项核对原始诉求、验收场景、所选改动和已有证据。',
-    'summary 说明覆盖程度。risks 说明可行性、工作量依据、影响范围与不确定性，未经核实的代码行为和成本必须标为未知。',
-    'before 仅列出改动章节的旧文，applied 是本次已采纳的修订指示。以实际正文核对，不以采纳建议代替核销。',
-    boundaryRules,
-    '每个 blocker 的 problem 以简短标题和全角冒号开头，再说明具体问题及其影响。', revisionRules,
-  ].join(''), input, review);
-  return adjudicate(input, review.parse(result), adviceItem, keys);
+  try {
+    const result = await model('prd-review', [
+      '独立评审这份尚未批准的 PRD。逐项核对原始诉求、验收场景、所选改动和已有证据。',
+      'summary 说明覆盖程度。risks 说明可行性、工作量依据、影响范围与不确定性，未经核实的代码行为和成本必须标为未知。',
+      'before 仅列出改动章节的旧文，applied 是本次已采纳的修订指示。以实际正文核对，不以采纳建议代替核销。',
+      boundaryRules,
+      '每个 blocker 的 problem 以简短标题和全角冒号开头，再说明具体问题及其影响。', revisionRules,
+    ].join(''), input, review);
+    const verified = adjudicate(input, review.parse(result), adviceItem, keys);
+    requireThat(boundaryStatus(verified) === 'verified',502,'评审记录不完整。');
+    return verified;
+  } catch (error) {
+    if (error instanceof HttpError && error.status < 500) throw error;
+    const status = error?.upstreamStatus ?? error?.status;
+    if (status === 504 || ['TimeoutError','AbortError'].includes(error?.name))
+      throw new BoundaryReviewError(504,'需求边界评审超时，未保存新版本。请稍后重试。');
+    if (status === 429)
+      throw new BoundaryReviewError(429,'需求边界评审请求过于频繁，未保存新版本。请稍后重试。');
+    if (error instanceof z.ZodError || error instanceof SyntaxError || (error instanceof HttpError && status === 502))
+      throw new BoundaryReviewError(502,'需求边界评审结果不完整，未保存新版本。请重试，若反复失败请联系管理员。');
+    throw new BoundaryReviewError(503,'需求边界评审服务暂不可用，未保存新版本。请稍后重试或联系管理员。');
+  }
 }
 
 function revisionFailure(error, count) {
@@ -122,7 +149,7 @@ export async function suggestRevision(model, { sections, solutions, needs, evide
     .map(([key, field]) => key + ' ≤ ' + field.maxLength).join('、');
   const instructions = [
     selected
-      ? '一次修订全部问题。逐项按 recommendations 中的 answer 落实负责人选择或自填方式，与 Agent 建议冲突时以 answer 为准。answer 为空时按本项 recommendation 修订。已回答的取舍不再待决，options 返回空数组。选择建议不代表已批准 PRD。'
+      ? '一次修订全部问题。逐项按 recommendations 中的 answer 落实所选方案或自填方式，与 Agent 建议冲突时以 answer 为准，即使 decision 为空也要执行自填方式。只有 answer 为空时才按本项 recommendation 修订。已回答的取舍不再待决，options 返回空数组。选择建议不代表已批准 PRD。'
       : '针对未批准 PRD 的所有阻塞问题拟定一版完整修订建议。保留已有决策问题，不代替负责人作答。',
     '只落实 boundary.changes 内的范围及 boundary.decisions 的已确认规则。不得为扩大覆盖推翻既定取舍，未选范围不新增为本轮交付。',
     '按 blockers 原顺序返回恰好 ' + blockers.length + ' 项 recommendations，不能合并或遗漏。',

@@ -4,6 +4,7 @@ import test from 'node:test';
 import { priorityScore, assessmentSchema, implementationStatus } from '../apps/server/src/requirements.js';
 import { createGitHub, usableSource } from '../apps/server/src/github.js';
 import { createProjects } from '../apps/server/src/projects.js';
+import { reviewDraft } from '../apps/server/src/portfolio.js';
 import { activeLink, current, goalSnapshot, manualLink, recordEvidence, recordReview, registerFollowup,
   answerFollowup, pendingFollowups, reviewData, saveGoal } from '../apps/server/src/goals.js';
 import { matchNeed, gather, opportunityBoard } from '../apps/server/src/opportunities.js';
@@ -139,12 +140,21 @@ test('generated product documents cannot become code-analysis evidence', () => {
   assert.equal(usableSource(file('docs/architecture.md')), true);
 });
 
-test('without goals or a repository, automatic analysis and review precede one product decision, release and verification', async t => {
+function assessDraft(data, blocked = false) {
+  return reviewDraft((_task, _prompt, {boundary}) => ({
+    summary:'Match',risks:'Permissions',suggestions:[],followUps:[],
+    blockers:blocked ? [{id:'',problem:'Clarify role',basis:'scope',quote:'',reason:'Unknown role',
+      recommendation:'Only editors',options:[]}] : [],
+    resolved:boundary.open.map(({id}) => ({id,reason:'Scope clarified'})),
+  }),data);
+}
+
+async function draftFixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'roleunion-investment-'));
   t.after(() => rm(directory, {recursive:true, force:true}));
   const storage = new FileStorage(directory);
   const owner = { id:'owner' }, projectId = randomUUID();
-  let block = true;
+  const model = { review: data => assessDraft(data,true) };
   const calls = [];
   const projects = createProjects({ storage, analysis:{
     opportunityAdvice: async () => {
@@ -162,7 +172,7 @@ test('without goals or a repository, automatic analysis and review precede one p
     reviewDraft:async data=>{
       calls.push('review');
       assert.match(data.sections.acceptance,/Confirm removal/);
-      return {summary:'Match',risks:'Permissions',blockers:block ? ['Clarify role'] : []};
+      return model.review(data);
     },
   }});
   const act = (action,input) => projects.action(owner,projectId,action,input,randomUUID());
@@ -189,6 +199,11 @@ test('without goals or a repository, automatic analysis and review precede one p
   };
   await act('process',{needId:need.id});
   const initial=await wait();
+  return {model,calls,act,get,read,opportunity,initial,owner,projectId,projects,conversationId,id,storage};
+}
+
+test('without goals or a repository, automatic analysis and review precede one product decision, release and verification', async t => {
+  const {model,calls,act,get,read,opportunity,initial,owner,projectId,projects,conversationId,id}=await draftFixture(t);
   assert.deepEqual(calls,['advise','draft','review']);
   assert.equal(initial.versions.length,1);
   assert.equal(initial.decisions.length,0);
@@ -196,7 +211,7 @@ test('without goals or a repository, automatic analysis and review precede one p
   const first={draftId:initial.id,versionId:initial.versions[0].id};
   await assert.rejects(act('decide-draft',{...first,verdict:'accepted'}),{status:409});
   assert.equal(opportunity().stage,'评估');
-  block=false;
+  model.review=assessDraft;
   const selected=[opportunity().solutions[0].id+':0'];
   const prepare=()=>act('prepare-draft',{opportunities:[{opportunityId:id,revision:opportunity().revision,selected}]});
   const created=await prepare();
@@ -234,6 +249,52 @@ test('without goals or a repository, automatic analysis and review precede one p
   assert(!opportunityBoard(live)[0].canInvest);
 });
 
+test('a pending draft without a boundary review can be checked once without rewriting or losing its original version', async t => {
+  const {model,act,read,initial,storage,opportunity}=await draftFixture(t);
+  const project=read();
+  const original=project.drafts[0].versions[0];
+  delete original.review.scope;
+  const first={draftId:initial.id,versionId:original.id};
+  const selection=[{index:0,...original.review.recommendations[0],answer:'Managers only',custom:true}];
+  storage.saveProject('discovery',project);
+  await assert.rejects(act('edit-draft',{...first,sections:original.sections,selection}),{status:409});
+  model.review=assessDraft;
+  const written=await act('edit-draft',{...first,selection,sections:{...original.sections,scope:'Managers only'}});
+  const saved=read();
+  assert.deepEqual(saved.drafts[0].versions[0],original);
+  const latest=saved.drafts[0].versions[1];
+  assert.equal(latest.review.scope.decisions[0].answer,'Managers only');
+  assert.equal(latest.review.scope.closed[0].id,'R1');
+  const ref={draftId:written.id,versionId:written.versionId};
+  const edit={...ref,sections:latest.sections};
+  const accept={...ref,verdict:'accepted'};
+  const prepare={opportunities:[{opportunityId:opportunity().id,revision:opportunity().revision}]};
+  latest.review.scope.open=[{id:'R2',problem:'Different from blockers'}];
+  storage.saveProject('discovery',saved);
+  for (const [command,input] of [['edit-draft',edit],['suggest-revision',ref],['decide-draft',accept],['prepare-draft',prepare]]) {
+    await assert.rejects(act(command,input),{status:409,message:/管理员/});
+  }
+  delete latest.review.scope;
+  storage.saveProject('discovery',saved);
+  await assert.rejects(act('decide-draft',accept),{status:409,message:/边界评审/});
+  model.review=()=>({summary:'Incomplete',risks:'Unknown',blockers:[]});
+  await assert.rejects(act('prepare-draft',prepare),{status:502,message:/边界评审/});
+  await assert.rejects(act('edit-draft',edit),{status:502,message:/边界评审/});
+  assert.deepEqual(read().drafts,saved.drafts);
+  assert.equal(opportunity().stage,'评估');
+  model.review=assessDraft;
+  const updated=await act('edit-draft',edit);
+  const versions=read().drafts[0].versions;
+  assert.equal(versions.length,3);
+  assert.deepEqual(versions[1],latest);
+  assert.deepEqual(versions[2].sections,latest.sections);
+  assert.equal(versions[2].review.scope.round,1);
+  await assert.rejects(act('edit-draft',{...edit,versionId:updated.versionId}),{status:409});
+  await assert.rejects(act('decide-draft',accept),{status:409});
+  await act('decide-draft',{...accept,versionId:updated.versionId});
+  assert.equal(opportunity().stage,'投入');
+});
+
 test('proposal refresh preserves human scope, review failures never invest, and adopted reports stay out of new scope', async t => {
   const directory = await mkdtemp(join(tmpdir(),'roleunion-proposals-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
@@ -263,7 +324,7 @@ test('proposal refresh preserves human scope, review failures never invest, and 
     reviewDraft:async data=>{
       if (failReview) throw Error('unavailable');
       reviewInput = data;
-      return {summary:'Reviewed',risks:'Check',blockers:[]};
+      return assessDraft(data);
     },
   };
   const projects = createProjects({storage,analysis});

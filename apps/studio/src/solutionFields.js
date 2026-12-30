@@ -1,3 +1,5 @@
+import { boundaryStatus } from './boundaryStatus.js';
+
 export const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 
@@ -51,16 +53,20 @@ export function draftInput(fields) {
 
 // An unanswered suggestion is optional. A proposed change to the text still needs a decision.
 export function reviewState(review, questions = [], stale = false) {
-  const ai = review?.blockers ?? [];
+  const boundary = boundaryStatus(review);
+  const ai = Array.isArray(review?.blockers) ? review.blockers : [];
   const blocking = questions.filter(q => (!q.answer && q.kind === 'blocking') || (q.suggestion?.changes && !q.decision));
   const suggestions = questions.filter(q => !q.answer && q.kind === 'suggestion' && !blocking.includes(q));
   const total = ai.length + blocking.length;
   stale = stale || !review;
-  const label = stale ? '待更新' : total ? '待处理 · ' + total + ' 项' : '可采纳';
+  const label = stale ? '待更新' : boundary === 'invalid' ? '评审异常' : total ? '待处理 · ' + total + ' 项'
+    : boundary === 'missing' ? '待补评' : '可采纳';
   const reason = stale ? '请按最新反馈与规划重新生成并评审。'
-    : total ? '还有 ' + total + ' 项未解决，暂时无法采纳。' : '';
-  return { ai, recommendations: review?.recommendations, scope: review?.scope,
-    blocking, suggestions, total, stale, ready: !stale && !total, label, reason };
+    : boundary === 'invalid' ? '本版需求边界评审记录异常，请联系管理员核查。'
+    : total ? '还有 ' + total + ' 项未解决，暂时无法采纳。'
+    : boundary === 'missing' ? '请先完成本版需求边界评审。' : '';
+  return { ai, recommendations: review?.recommendations, boundary, scope: boundary === 'verified' ? review.scope : null,
+    blocking, suggestions, total, stale, ready: !stale && !total && boundary === 'verified', label, reason };
 }
 
 const sentences = new Intl.Segmenter('zh', { granularity:'sentence' });
@@ -138,19 +144,22 @@ function decisionFields(decision) {
   const options = decision.replace(/^请负责人选择[：:]\s*/u, '').replace(/。$/u, '').split(/，\s*或/u).map(s => s.trim());
   const pair = options.length === 2 && options.every(Boolean) && options[0] !== options[1];
   const name = 'choice-' + ++choiceId;
-  const radio = (label, value) => '<label><input type="radio" name="' + name + '" value="' + escape(value)
-    + '"><span>' + escape(label) + '</span></label>';
-  return '<fieldset class="human-choice" data-choice="' + escape(decision) + '"><legend>需你决定</legend>'
-    + (pair ? options.map(option => radio(option, option)).join('') + radio('其他处理方式', '') : '<p>' + escape(decision) + '</p>')
-    + '<textarea aria-label="填写处理方式" rows="2" maxlength="1500" placeholder="写下你希望如何处理，Agent 会按此修订"'
-    + (pair ? ' hidden' : '') + '></textarea><span class="choice-error" role="alert"></span></fieldset>';
+  const radio = (label, value, checked = false) => '<label><input type="radio" name="' + name + '" value="' + escape(value)
+    + '"' + (checked ? ' checked' : '') + '><span>' + escape(label) + '</span></label>';
+  return '<fieldset class="human-choice" data-choice="' + escape(decision) + '"' + (pair ? '' : ' data-single')
+    + (decision ? '><legend>需你决定</legend>' : ' aria-label="处理方式">')
+    + (decision && !pair ? '<p>' + escape(decision) + '</p>' : '')
+    + (pair ? options.map(option => radio(option, option)).join('') : radio('采用 Agent 建议', 'agent', true))
+    + radio('其他处理方式', '')
+    + '<textarea aria-label="填写处理方式" rows="2" maxlength="1500" placeholder="写下你希望如何处理，Agent 会按此修订" hidden></textarea>'
+    + '<span class="choice-error" role="alert"></span></fieldset>';
 }
 
 export function recommendationText(item, editable = false) {
   if (!item) return '';
   const body = '<p><strong>Agent 建议</strong><span data-recommendation>' + escape(item.recommendation) + '</span></p>';
   if (!editable) return body + (item.decision ? '<p><strong>需你决定</strong>' + escape(item.decision) + '</p>' : '');
-  return body + (item.decision ? decisionFields(item.decision) : '')
+  return body + decisionFields(item.decision)
     + '<div class="advice-actions"><button type="button" data-pick aria-pressed="false">采纳建议</button>'
     + '<button type="button" data-unpick hidden>撤销采纳</button></div>';
 }
@@ -174,7 +183,7 @@ function scopeSummary({ scope, total, ai }, canDecide) {
         + '同步修订正文。保存新版本后生效。</small>' : '') + '</div>';
   };
   return '<section class="review-scope" aria-label="评审进度与范围">'
-    + '<div class="review-totals"><strong>第 ' + escape(round) + ' 轮评审</strong>'
+    + '<div class="review-totals"><strong>第 ' + escape(round) + ' 轮评审</strong><span>本版已完成需求边界评审</span>'
     + '<span>累计解决 ' + closed.length + ' 项</span><b>剩余阻塞 ' + total + ' 项</b>'
     + '<span>本轮新增 ' + escape(added) + ' 项</span><span>重开 ' + escape(reopened) + ' 项</span></div>'
     + group('本轮范围', changes, escape) + group('已确认业务决策', decisions, decision)
@@ -193,7 +202,16 @@ function blockerReason(item) {
 export function reviewChecklist(state, { editable = false, manager = false } = {}) {
   const { ai, blocking, total, stale, scope } = state;
   if (stale) return '';
-  const summary = scopeSummary(state, editable && manager && !blocking.length);
+  const canCheck = editable && !blocking.length;
+  const error = '<div class="boundary-notice" role="alert" data-review-error hidden></div>';
+  if (state.boundary === 'invalid') return '<div class="boundary-notice" role="alert">' + escape(state.reason)
+    + '核查前暂停修订和采纳，原文与历史仍可查看。</div>';
+  const summary = error + (scope ? scopeSummary(state, canCheck && manager)
+    : '<div class="boundary-notice" data-missing-boundary><div><strong>本版尚未完成需求边界评审</strong>'
+      + '<p>' + (canCheck ? (ai.length ? '可随本轮修订一起评审，也可保留原文单独补评。' : '补评保留原文和历史。')
+        + '补评将使用 AI 额度，成功后生成一个新版本。'
+        : blocking.length ? '请先处理团队阻塞问题。' : '请联系项目编辑者补评。') + '</p></div>'
+      + (canCheck ? '<button type="button" data-check-boundary>补做边界评审</button>' : '') + '</div>');
   if (!total) return summary;
   const waitForOwner = !manager && scope?.open.some(item => item.escalated);
   const counts = [ai.length && 'AI 评审 ' + ai.length, blocking.length && '团队讨论 ' + blocking.length].filter(Boolean);
@@ -249,7 +267,7 @@ export function decisionBrief(scopes, review, { history = false } = {}) {
   }).join('');
   if (!review) return proposed;
   return proposed + '<details class="assessment"><summary>AI 独立评审 · 覆盖度与风险</summary>'
-    + note('评审结论', review.summary) + note('风险与限制', review.risks) + (history && review.blockers.length
+    + note('评审结论', review.summary) + note('风险与限制', review.risks) + (history && Array.isArray(review.blockers) && review.blockers.length
       ? '<section class="reading-note"><strong>该版本的评审问题</strong><ul>'
         + review.blockers.map(item => '<li>' + readingText(item) + '</li>').join('') + '</ul></section>' : '') + '</details>';
 }

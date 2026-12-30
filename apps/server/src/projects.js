@@ -5,7 +5,9 @@ import { projectFields, activeProject, deletionMatches, deletionRecord, question
   addQuestion, unresolved, registerRelease, releaseUrl } from './productRules.js';
 import { projectTrace } from './projectTrace.js';
 import { assessReminders, resolveReminder, searchTrace } from './trace.js';
-import { archived, updateOpportunity, opportunityFor, paused, reopenDeferred, revisionSelection, revisionOverrides } from './portfolio.js';
+import { archived, updateOpportunity, opportunityFor, paused, reopenDeferred, revisionSelection, revisionOverrides,
+  needsDecisionManager } from './portfolio.js';
+import { boundaryStatus, BoundaryReviewError } from './reviewBoundary.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { measureAnalysis, measureRepository } from './analysisMetrics.js';
@@ -303,7 +305,11 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
     return need.analysis;
   }
 
-  const review = data => callModel(() => analysis.reviewDraft(data));
+  const review = async data => {
+    const result = await callModel(() => analysis.reviewDraft(data));
+    if (boundaryStatus(result) !== 'verified') throw new BoundaryReviewError(502, '需求边界评审结果不完整，请重试。');
+    return result;
+  };
   function draftTools(project) {
     return {
       advise: data => callModel(() => analysis.opportunityAdvice({
@@ -613,8 +619,8 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       const revising = command === 'suggest-revision' || command === 'edit-draft';
       const load = () => {
         const project = accessible(user, projectId, delivery ? 'project.deliver' : 'project.write');
-        const arbitration = revising && (body.overrides?.length || (body.selection &&
-          project.drafts.find(d => d.id === body.draftId)?.versions.at(-1)?.review?.scope?.open.some(i => i.escalated)));
+        const arbitration = revising && (body.overrides?.length || needsDecisionManager(
+          project.drafts.find(d => d.id === body.draftId)?.versions.at(-1)?.review?.scope, body.selection));
         if (['save-goal', 'review-goal', 'link-goal'].includes(command) ||
             arbitration ||
             (command === 'decide-draft' && !project.drafts.some(d => d.id === body.draftId && d.repair)) ||
@@ -633,7 +639,6 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       if (command === 'suggest-revision') {
         const project = load();
         const { version, input } = editableDraft(project, body);
-        requireThat(version.review.blockers.length, 409, '当前版本没有需要修订的 AI 评审问题。');
         const suggestion = await callModel(() => suggestDraftRevision(version, analysis.suggestRevision, input));
         requireThat(load().revision === project.revision, 409, '项目已更新，请刷新后重新获取建议。');
         return suggestion;

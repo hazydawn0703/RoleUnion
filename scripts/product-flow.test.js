@@ -235,7 +235,7 @@ function fakeModel(state) {
       assert(data.solutions.length && data.needs.length && data.evidence.current.length);
       assert(!JSON.stringify(data).includes('gross_total'));
       state.revisionInput = data;
-      const answer = data.recommendations.find(r=>r.answer)?.answer;
+      const answer = data.recommendations.map(r=>r.answer).filter(Boolean).join(' ');
       if (answer) assert.match(messages[0].content, /与 Agent 建议冲突时以 answer 为准/);
       output = { recommendations: data.recommendations.map(r=>({recommendation:r.answer || r.recommendation,options:[]})), approved: true,
         sections: { ...data.sections, scope: answer || 'Show fees for finance', acceptance: 'Unconfirmed replacement' } };
@@ -739,6 +739,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       [fees,{...selected,index:'1'}], [fees,{...selected,recommendation:' '}], [fees,{...selected,decision:'x'.repeat(1501)}],
       [fees,{...selected,answer:undefined}], [fees,{...selected,answer:' '}], [fees,{...selected,answer:'x'.repeat(1501)}],
       [fees,{...selected,decision:'',answer:''}], [fees,{...selected,decision:'Other choices'}],
+      [{...fees,custom:true,answer:'  '},selected], [fees,{...selected,custom:true}],
       [{...fees,recommendation:'Outdated advice'},selected], [{...fees,answer:'Unrelated instruction'},selected]]) {
       await act('suggest-revision',{...targetDraft,selection},422);
     }
@@ -750,18 +751,29 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       {...original.review.recommendations[1],answer:selected.answer}]);
     assert.deepEqual(suggestion, { recommendations:[{recommendation:fees.recommendation,decision:''},{recommendation:selected.answer,decision:''}],
       sections:{...original.sections,scope:selected.answer} });
+    const custom = {...fees,custom:true,answer:'Group fees by invoice.'};
+    const customBatch = [selected,custom];
+    const revised = await memberAction(editor,'suggest-revision',{...targetDraft,selection:customBatch});
+    assert.equal(state.revisionInput.recommendations[0].answer,custom.answer);
+    assert.equal(revised.sections.scope,custom.answer+' '+selected.answer);
     const afterSuggestion = await get();
     assert.equal(afterSuggestion.revision,beforeSuggestion.revision);
     assert.deepEqual(afterSuggestion.drafts,beforeSuggestion.drafts);
     await act('decide-draft',{...targetDraft,verdict:'accepted'},409);
-    const revisionBody = { ...targetDraft, sections: { ...suggestion.sections, acceptance:'Unconfirmed edit' } };
+    const revisionBody = { ...targetDraft, sections: { ...revised.sections, acceptance:'Unconfirmed edit' } };
     await act('edit-draft', { ...revisionBody, selection:[fees] },422);
-    const edited = await memberAction(editor,'edit-draft', { ...revisionBody, selection:[selected,fees] });
+    const edited = await memberAction(editor,'edit-draft', { ...revisionBody, selection:customBatch });
     assert.equal(state.calls.at(-1),'prd-review');
     assert.deepEqual(state.reviewInput.before,{scope:original.sections.scope});
     assert.deepEqual(state.reviewInput.boundary.decisions,state.revisionInput.boundary.decisions);
-    assert.deepEqual(state.reviewInput.boundary.decisions,[{id:'R2',problem:'Unclear export scope',answer:'All teams'}]);
+    assert.deepEqual(state.reviewInput.boundary.decisions,[
+      {id:'R1',problem:'Missing fee details',answer:custom.answer},
+      {id:'R2',problem:'Unclear export scope',answer:'All teams'},
+    ]);
     assert.deepEqual(state.reviewInput.applied.map(i=>i.id),['R1','R2']);
+    const changedDecision = {draftId:draft.id,versionId:edited.versionId,sections:suggestion.sections,
+      selection:[{...custom,recommendation:custom.answer,answer:'Hide all fees.'}]};
+    for (const command of ['suggest-revision','edit-draft']) await memberAction(editor,command,changedDecision,403);
     await act('suggest-revision',targetDraft,409);
     const repeated = await act('prepare-draft',await selection(1));
     assert.equal(state.reviewInput.boundary.scopeChanged,false);
@@ -786,9 +798,9 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     assert.deepEqual(state.draftInput.decisions,state.reviewInput.boundary.decisions);
     const versions = (await get()).drafts.find(item => item.id === draft.id).versions;
     assert.equal(versions.length,5);
-    assert.equal(versions[1].sections.scope,suggestion.sections.scope);
+    assert.equal(versions[1].sections.scope,revised.sections.scope);
     assert.equal(versions[1].review.scope.resolved,1);
-    assert.equal(versions[1].review.scope.decisions[0].answer,'All teams');
+    assert.equal(versions[1].review.scope.decisions.find(i=>i.id==='R2').answer,'All teams');
     assert.equal(versions[3].review.scope.decisions.find(i=>i.id==='R2').answer,'Only finance');
     assert.deepEqual(versions[3].review.recommendations,[]);
     for (const version of versions) {
