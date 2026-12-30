@@ -112,16 +112,21 @@ function adviceItems(list) {
     const pick = node.querySelector('[data-pick]');
     if (!pick) return [];
     const choice = node.querySelector('[data-choice]');
-    const field = choice?.querySelector('textarea');
-    const answer = !field ? '' : field.hidden ? choice.querySelector(':checked')?.value ?? '' : field.value.trim();
-    const data = { index, recommendation: node.querySelector('[data-recommendation]').textContent,
-      decision: choice?.dataset.choice ?? '', answer };
-    return [{ node, pick, choice, data, adopted: pick.dataset.adopted === answer }];
+    const selected = choice.querySelector('input:checked');
+    const decision = choice.dataset.choice;
+    const recommendation = node.querySelector('[data-recommendation]').textContent;
+    const custom = selected?.value === '';
+    const answer = custom ? choice.querySelector('textarea').value.trim()
+      : choice.hasAttribute('data-single') && selected ? recommendation : selected?.value ?? '';
+    // Applying a routine recommendation is not a new business decision.
+    const data = { index, recommendation, decision, answer: decision || custom ? answer : '' };
+    if (custom && !decision) data.custom = true;
+    return [{ node, pick, choice, data, answer, adopted: pick.dataset.adopted === answer }];
   });
 }
 
 function requireAnswers(items) {
-  const missing = items.find(i => i.choice && !i.data.answer);
+  const missing = items.find(i => !i.answer);
   if (!missing) return true;
   const { choice } = missing;
   const field = choice.querySelector('textarea');
@@ -139,7 +144,7 @@ function refreshAdvice(list) {
   const count = items.filter(i => i.adopted).length;
   const all = count > 0 && count === items.length;
   for (const { node, pick, choice, adopted } of items) {
-    if (choice) choice.disabled = adopted;
+    choice.disabled = adopted;
     pick.ariaPressed = String(adopted);
     pick.toggleAttribute('data-edited', adopted);
     pick.disabled = adopted;
@@ -167,7 +172,7 @@ function toggleAdvice(button) {
     pending.delete(list);
   } else {
     if (!requireAnswers(items)) return;
-    for (const {pick, data} of items) pick.dataset.adopted = data.answer;
+    for (const {pick, answer} of items) pick.dataset.adopted = answer;
   }
   refreshAdvice(list);
   if (node) {
@@ -234,10 +239,38 @@ async function suggest(button, generate, save) {
   }
 }
 
+function reportFailure(card, message) {
+  const alert = card.querySelector('[data-review-error]');
+  if (!alert) return;
+  alert.textContent = message;
+  alert.hidden = false;
+  alert.scrollIntoView({block:'nearest'});
+}
+
+async function checkBoundary(button, save) {
+  const card = button.closest('.decision-card');
+  const form = card.querySelector('[data-review-target="revise"] form');
+  if (!form) return;
+  if (card.querySelector('[data-edited]')) {
+    reportFailure(card, '本页有未提交的改动，请先完成修订或撤销改动，再对原文补评。');
+    return;
+  }
+  const sections = Object.fromEntries([...form.elements]
+    .filter(f => f.name && f.type !== 'hidden' && f.name !== 'reason')
+    .map(f => [f.name, f.value]));
+  try {
+    await withPrdReview(button, () => save(form, sections, '保留原文，补做需求边界评审。'), '正在补评…');
+  } catch {
+    // The card retains the error and the original version for a retry.
+    button.textContent = '重试边界评审';
+  }
+}
+
 export function handleReviewClick(target, generate, save) {
   const button = target.closest('button');
   if (!button || button.disabled || button.closest('.decision-card[aria-busy=true]')) return false;
   if (button.hasAttribute('data-decide')) explainDecision(button);
+  else if (button.hasAttribute('data-check-boundary')) void checkBoundary(button, save);
   else if (button.matches('[data-pick], [data-unpick], [data-apply-advice]')) toggleAdvice(button);
   else if (button.matches('[data-suggest], [data-write]')) void suggest(button, generate, save);
   else if (button.dataset.reviewJump) jumpToReview(button);
@@ -257,6 +290,8 @@ async function withPrdLock(control, progress, work) {
   const card = control.closest('.decision-card') ?? control.form;
   if (card.matches('[aria-busy="true"]')) throw Error('请等待当前生成或评审完成后再提交。');
   const label = control.textContent;
+  const alert = card.querySelector('[data-review-error]');
+  if (alert) alert.hidden = true;
   const text = card.querySelectorAll('textarea:read-write, input:read-write');
   const actions = card.querySelectorAll('button:enabled, select:enabled, input[type=checkbox]:enabled, input[type=radio]:enabled');
   card.setAttribute('aria-busy', 'true');
@@ -274,7 +309,7 @@ async function withPrdLock(control, progress, work) {
     notice = document.createElement('div');
     notice.className = 'review-progress';
     notice.setAttribute('role', 'status');
-    notice.innerHTML = '<span aria-hidden="true"></span><strong>正在重新评审…</strong><small>评审完成后，这里会显示最新结果。</small>';
+    notice.innerHTML = '<span aria-hidden="true"></span><strong>正在重新评审…</strong><small>正在核对需求边界与阻塞问题，完成后显示最新结果。</small>';
     if (list) {
       previous = [...list.childNodes];
       list.replaceChildren(notice);
@@ -283,6 +318,14 @@ async function withPrdLock(control, progress, work) {
   }
   try {
     return await work(showReview);
+  } catch (error) {
+    if (notice) {
+      const uncertain = error instanceof TypeError || error instanceof SyntaxError;
+      const message = uncertain ? '无法确认需求边界评审结果。请检查连接，刷新核对最新版本后再试。'
+        : error.message.includes('边界评审') ? error.message : '本次评审未完成。' + error.message;
+      reportFailure(card, message);
+    }
+    throw error;
   } finally {
     if (badge) badge.textContent = priorLabel;
     if (previous) list.replaceChildren(...previous);

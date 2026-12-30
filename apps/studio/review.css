@@ -7,6 +7,17 @@
   overflow-wrap: anywhere;
 }
 .decision-card [data-review-target], .decision-card [data-review-question] { scroll-margin-top: 9rem; }
+.decision-card .boundary-notice:not([hidden]) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem;
+  padding: .8rem 1rem; border: 1px solid var(--review-line); border-radius: 12px;
+  color: var(--review-warn); background: var(--review-light); font-size: .88rem; line-height: 1.55;
+  scroll-margin-block-start: 7rem;
+}
+.boundary-notice > div { flex: 1 1 18rem; }
+.boundary-notice p { margin: .15rem 0 0; }
+.boundary-notice button { flex: none; }
+.decision-card .boundary-notice[role=alert]:not([hidden]) { border-left: 3px solid currentColor; }
+.decision-card:has(.review-progress) [data-missing-boundary]:not([hidden]) { display: none; }
 .decision-card .review-scope {
   display: flex; flex-wrap: wrap; gap: .25rem 1.1rem;
   margin-bottom: 1rem; padding: .8rem 1rem; border: 1px solid var(--line);
@@ -129,6 +140,8 @@
   display: grid; gap: .4rem; padding: 0; margin: .7rem 0; min-width: 0; max-width: 48rem;
   border: 0; background: transparent; scroll-margin-top: 9rem;
 }
+.decision-card .agent-advice .human-choice[data-single] { display: flex; flex-wrap: wrap; }
+.human-choice[data-single] :is(p, textarea, .choice-error) { flex-basis: 100%; }
 .decision-card .human-choice legend { padding: 0; margin: 0 0 .4rem; font-size: .83rem; color: var(--review-warn); font-weight: 650; }
 .decision-card .human-choice label {
   display: flex; align-items: flex-start; gap: .55rem; padding: .55rem .75rem; margin: 0;

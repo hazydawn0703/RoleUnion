@@ -208,7 +208,7 @@ test('both review and revision require either no decision or two distinct, unamb
     sections:input.sections, recommendations:[{recommendation:'重算', options}],
   });
   for (const options of [undefined,['仅一项'],['a','b','c'],['a',' '],['a','a。'],['a，或b','c'],['a','b\nc']]) {
-    await assert.rejects(reviewDraft(generate(options), input), z.ZodError);
+    await assert.rejects(reviewDraft(generate(options), input), {status:502,message:/边界评审/});
     await assert.rejects(suggestRevision(generate(options), input, fields), {status:502});
   }
   const preview = await suggestRevision(generate(['重算历史。','保留快照']), input, fields);
@@ -227,6 +227,35 @@ function simulateReview(input, blockers, resolved = [], findings = {}) {
   return reviewDraft(() => ({ summary:'复核完成', risks:'需要验证', blockers, resolved,
     suggestions:[], followUps:[], ...findings }), input);
 }
+
+test('single suggestions accept custom decisions and protect previously confirmed answers', async () => {
+  const {needsDecisionManager, revisionSelection} = await import('../apps/server/src/portfolio.js');
+  const sections = {title:'删除视频'};
+  const review = await simulateReview({sections},[reviewIssue('','处理范围')]);
+  const ordinary = {index:0,...review.recommendations[0],answer:''};
+  const selection = [{...ordinary,custom:true,answer:'仅处理未发布的视频'}];
+  for (const item of [{...ordinary,custom:true}, {...ordinary,custom:true,answer:'   '},
+    {...selection[0],custom:false}, {...selection[0],decision:'任意内容'}, {...ordinary,answer:'未标明自填'}]) {
+    assert.throws(()=>revisionSelection.parse([item]), z.ZodError);
+  }
+  const preview = await suggestRevision((task, prompt, data) => {
+    assert.equal(data.recommendations[0].answer,selection[0].answer);
+    assert.equal(data.boundary.decisions[0].answer,selection[0].answer);
+    return {sections, recommendations:[{recommendation:selection[0].answer,options:[]}]};
+  },{sections,...review,selection},z.object({title:z.string()}));
+  assert.equal(preview.recommendations[0].recommendation,selection[0].answer);
+  const previous = {sections,review};
+  const next = await simulateReview({sections,previous,selection},[reviewIssue('R1','处理范围')]);
+  assert.deepEqual(next.scope.decisions,[{id:'R1',problem:'处理范围',answer:selection[0].answer}]);
+  assert.equal(needsDecisionManager(next.scope,selection),false);
+  assert.equal(needsDecisionManager(next.scope,[{...selection[0],answer:'包含已发布视频'}]),true);
+  for (const invalid of [undefined,{},[null],[{index:'0',answer:{}}]]) assert.equal(needsDecisionManager(next.scope,invalid),false);
+  for (const invalid of [undefined,{}, {open:[null],decisions:[null]}, {open:[{id:'R1'}],decisions:null}]) {
+    assert.equal(needsDecisionManager(invalid,selection),false);
+  }
+  const normal = await simulateReview({sections,previous,selection:[ordinary]},[reviewIssue('R1','处理范围')]);
+  assert.deepEqual(normal.scope.decisions,[]);
+});
 
 test('review carries human choices, accounts for every prior issue and keeps optional findings out of adoption', async () => {
   const {reviewState, reviewChecklist} = await import('../apps/studio/src/solutionFields.js');
@@ -277,6 +306,49 @@ test('review carries human choices, accounts for every prior issue and keeps opt
   assert.equal(newer.scope.decisions[1].answer,'长视频改用按日统计');
   assert.equal(next.scope.decisions[1].answer,'按上传月重算历史');
   await assert.rejects(simulateReview({...changed,overrides:[{id:'R9',answer:'覆盖'}]},[]),{status:422});
+});
+
+test('legacy draft uses its existing issues and chosen answers, and an empty review starts a full check',async()=>{
+  const sections = {title:'删除范围'};
+  const issue = {recommendation:'确认范围',decision:''};
+  const previous = {sections,review:{blockers:['删除范围不明确'],recommendations:[issue]}};
+  const checked = await simulateReview({sections, previous, selection:[{index:0,...issue,custom:true,answer:'禁止删除已发布视频'}]},
+    [],[{id:'R1',reason:'仅未发布可删除'}]);
+  assert.equal(checked.scope.round,2);
+  assert.equal(checked.scope.decisions[0].answer,'禁止删除已发布视频');
+  const full = await simulateReview({sections,previous:{sections,review:{blockers:[]}}},[reviewIssue('','存在冲突')]);
+  assert.equal(full.scope.round,1);
+  assert.equal(full.blockers.length,1);
+});
+
+test('boundary review rejects unavailable models, incomplete results and inconsistent stored records',async()=>{
+  const { boundaryStatus,BoundaryReviewError } = await import('../apps/server/src/reviewBoundary.js');
+  const { reviewState,reviewChecklist } = await import('../apps/studio/src/solutionFields.js');
+  const sections = {title:'删除范围'};
+  for (const [failure,status] of [[Error('private upstream detail'),503],[new DOMException('timeout','TimeoutError'),504],
+    [new SyntaxError('invalid response'),502],[new HttpError(429,'rate limit'),429],[new HttpError(402,'额度不足'),402]]) {
+    await assert.rejects(reviewDraft(()=>{throw failure;},{sections}), error=>{
+      assert.equal(error.status,status);
+      if (status === 402 || status === 429) return error === failure;
+      assert(error instanceof BoundaryReviewError);
+      assert.match(error.message,/需求边界评审/);
+      assert.doesNotMatch(error.message,/private upstream detail/);
+      return true;
+    });
+  }
+  await assert.rejects(reviewDraft(()=>({summary:'ok',risks:'ok',blockers:[]}),{sections}),{status:502});
+  const verified = await simulateReview({sections},[reviewIssue('','权限缺口')]);
+  assert.equal(boundaryStatus(verified),'verified');
+  assert.equal(boundaryStatus({blockers:[]}), 'missing');
+  for (const review of [{}, {...verified,blockers:[]},{...verified,scope:{...verified.scope,open:null}},
+    {...verified,scope:{...verified.scope,decisions:[{id:'R2',answer:'unknown'}]}}]) {
+    assert.equal(boundaryStatus(review),'invalid');
+    assert.equal(reviewState(review).ready,false);
+    const html = reviewChecklist(reviewState(review),{editable:true});
+    assert.match(html,/管理员/);
+    assert.doesNotMatch(html,/data-check-boundary|data-pick/);
+    await assert.rejects(reviewDraft(assert.fail,{sections,previous:{review,sections}}),{status:409});
+  }
 });
 
 test('incremental review admits grounded changes and new evidence, never an unsupported reopening', async () => {
@@ -542,7 +614,12 @@ test('one review checklist counts the same unresolved issues as adoption, exclud
   assert.match(mixed,/修订规则/);
   assert.match(mixed,/&lt;谁能修改&gt;/);
   assert.doesNotMatch(mixed,/data-review-jump="revise"|补充备注|data-write|data-suggest/);
-  assert.equal(reviewState({blockers:[]},[optional]).ready,true);
+  const unchecked = reviewState({blockers:[]},[optional]);
+  assert.equal(unchecked.ready,false);
+  assert.match(reviewChecklist(unchecked,{editable:true}),/data-check-boundary/);
+  assert.doesNotMatch(reviewChecklist(unchecked),/data-check-boundary/);
+  const verified = await simulateReview({sections:{title:'已核实'}},[]);
+  assert.equal(reviewState(verified,[optional]).ready,true);
   assert.equal(reviewState({blockers:[]},[],true).ready,false);
   assert.equal(reviewState(undefined).label,'待更新');
 });
@@ -557,6 +634,9 @@ test('Agent recommendations pair with their own blocker and the decision explana
   const page = reviewChecklist(review, {editable:true});
   assert.match(page,/可见性[\s\S]*先撤回再检查 &lt;链接&gt;[\s\S]*留存[\s\S]*保留快照/);
   assert.equal(page.match(/需你决定/g).length,1);
+  assert.equal(page.match(/data-single/g).length,2);
+  assert.equal(page.match(/value="agent" checked/g).length,2);
+  assert.equal(page.match(/其他处理方式/g).length,2);
   assert.match(page,/确认期限 &amp; 成本/);
   assert.doesNotMatch(page,/data-suggest|预览修订稿/);
   assert.equal(page.match(/data-write/g).length,1);
@@ -590,11 +670,13 @@ test('each trade-off has two independent unselected options and a custom answer,
   ]});
   const page = reviewChecklist(review, {editable:true});
   const radios = [...page.matchAll(/type="radio" name="([^"]+)" value="([^"]*)"/g)];
-  assert.deepEqual(radios.map(r=>r[2]), ['同时发布（较快）','分阶段（先验证）','','缩小范围 &lt;确认&gt;','延长周期 &amp; 增加投入','']);
-  assert.equal(new Set(radios.map(r => r[1])).size, 2);
-  assert.equal(page.match(/其他处理方式/g).length, 2);
-  assert.equal(page.match(/maxlength="1500"[^>]* hidden/g).length, 2);
-  assert.doesNotMatch(page, / checked|手动修订|<确认>/);
+  assert.deepEqual(radios.map(r=>r[2]), ['同时发布（较快）','分阶段（先验证）','','agent','','缩小范围 &lt;确认&gt;','延长周期 &amp; 增加投入','']);
+  assert.equal(new Set(radios.map(r => r[1])).size, 3);
+  assert.equal(page.match(/其他处理方式/g).length, 3);
+  assert.equal(page.match(/maxlength="1500"[^>]* hidden/g).length, 3);
+  assert.equal(page.match(/ checked/g).length, 1);
+  assert.match(page,/value="agent" checked><span>采用 Agent 建议/);
+  assert.doesNotMatch(page, /手动修订|<确认>/);
   assert.doesNotMatch(reviewChecklist(review), /<input|<textarea|data-pick|<确认>/);
 });
 
