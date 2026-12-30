@@ -649,6 +649,8 @@ test('Agent recommendations pair with their own blocker and the decision explana
   assert.doesNotMatch(reviewChecklist({...review,blocking:[{text:'先确认需求'}]}, {editable:true}),
     /data-suggest|data-pick|data-apply-advice|data-write/);
   const panel = decisionPanel(review,'hint');
+  assert.doesNotMatch(panel,/仓库默认分支/);
+  assert.match(decisionPanel(review,'hint',true),/正式 PRD 提交到仓库默认分支。合并代码与发布仍需单独授权/);
   assert.doesNotMatch(panel,/textarea|查看待处理项/);
   assert.match(panel,/暂缓观察.*不采纳并归档/);
   const paused = { stage:'暂缓', history:[{type:'决策',verdict:'deferred'}] };
