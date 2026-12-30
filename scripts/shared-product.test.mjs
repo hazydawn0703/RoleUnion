@@ -682,6 +682,29 @@ test('each trade-off has two independent unselected options and a custom answer,
   assert.doesNotMatch(reviewChecklist(review), /<input|<textarea|data-pick|<确认>/);
 });
 
+test('acceptance reports its current step and releases the decision card after a timeout', async () => {
+  const { withPrdAcceptance } = await import('../apps/studio/src/prdActions.js');
+  const card = {
+    matches: () => card.busy, querySelector: () => null,
+    querySelectorAll: selectors => selectors.includes('button:enabled') ? [button, defer] : [],
+    setAttribute: () => { card.busy = true; }, removeAttribute: () => { card.busy = false; },
+  };
+  const defer = { disabled:false };
+  const button = { closest: () => card, textContent:'采纳并投入', hasAttribute: name => name === 'data-check-repository',
+    setAttribute: name => { button[name] = true; }, removeAttribute: name => { delete button[name]; } };
+  await assert.rejects(withPrdAcceptance(button, async progress => {
+    assert.match(button.textContent, /正在核对仓库与需求变化/);
+    assert.ok(button.disabled && defer.disabled && button['aria-busy']);
+    await assert.rejects(withPrdAcceptance(button, assert.fail), /请等待/);
+    progress('正在复核并保存采纳决定…');
+    assert.match(button.textContent, /正在复核/);
+    throw Error('timeout');
+  }), /timeout/);
+  assert.equal(button.textContent, '采纳并投入');
+  assert.ok(!card.busy && !button.disabled && !defer.disabled && !button['aria-busy']);
+  assert.equal(await withPrdAcceptance(button, () => 'accepted'), 'accepted');
+});
+
 test('re-review holds edits and actions on the current card only, including when the request fails', async () => {
   const { withPrdReview } = await import('../apps/studio/src/prdActions.js');
   const field = { readOnly:false, value:'unsaved changes' };
