@@ -1,5 +1,6 @@
 import { openRepair, flowFor } from './repairs.js';
 import { engineeringTasks } from './projectTools.js';
+import { allocatedNumbers, numberFloor, numberMonth, requirementCode } from './requirementNumbers.js';
 import { planningItem, kindOf, classifyFeedback, analyzeFeedback } from './feedbackFlow.js';
 import { projectFields, activeProject, deletionMatches, deletionRecord, questionFields, answerFields,
   addQuestion, unresolved, registerRelease, releaseUrl } from './productRules.js';
@@ -30,7 +31,8 @@ function approved(project) {
   return project.drafts.flatMap(draft => {
     const decision = draft.decisions.at(-1);
     if (decision?.verdict !== 'accepted') return [];
-    return [{ draftId: draft.id, versionId: decision.versionId, title: find(draft.versions, decision.versionId).sections.title }];
+    return [{ draftId: draft.id, versionId: decision.versionId, title: find(draft.versions, decision.versionId).sections.title,
+      requirement_number: draft.allocation?.code }];
   });
 }
 
@@ -173,6 +175,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       drafts: project.drafts.map(draft => {
         const version = draft.versions.at(-1);
         return { ...version.sections, draftId: draft.id, versionId: version.id, repair: Boolean(draft.repair),
+          requirement_number: draft.allocation?.code,
           pending: !draft.supersededBy && !draft.decisions.some(d => d.versionId === version.id), questions: draft.questions };
       }),
       needs: feedbackItems(project).filter(n=>n.kind!=='bug').map(need => ({ id: need.id, problem: need.problem, implementation: need.implementation,
@@ -195,7 +198,20 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       candidates: activeCandidates(project), canUndoGroup: Boolean(groupingHistory.length) };
   }
 
-  async function mutate(load, key, operation, perform) {
+  function numberDraft(project, result, actor) {
+    const draft = find(project.drafts, result.id);
+    if (draft.repair) return;
+    const scope = project.repo ? 'github:' + project.repo.id : 'workspace:' + project.owner;
+    const at = now(), month = numberMonth(new Date(at));
+    const minimum = numberFloor(project.drafts, month);
+    const reservation = storage.reserveRequirementNumber(scope, draft.id, month, minimum);
+    const code = requirementCode(reservation.month, reservation.serial);
+    requireThat(!project.drafts.some(item => item.allocation?.code === code), 409, '项目已占用该需求编号。');
+    draft.allocation = { code, at, by: actor };
+    result.requirement_number = code;
+  }
+
+  async function mutate(load, key, operation, perform, beforeSave) {
     const project = load();
     const existing = project.operations[key];
     if (existing) {
@@ -207,6 +223,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
     const latest = load();
     if (latest.operations[key]?.operation === operation) return latest.operations[key].result;
     requireThat(latest.revision === revision, 409, '项目已更新，请重试。');
+    beforeSave?.(project, result);
     project.operations[key] = { operation, result };
     project.revision += 1;
     save(project);
@@ -474,6 +491,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       const project = accessible(user, projectId);
       const version = acceptedVersion(project, draftId, versionId);
       return { draftId, versionId, sections: version.sections, baseSha: version.context.sha,
+        requirement_number: find(project.drafts, draftId).allocation?.code,
         goals: version.context.goals.map(({ goalId, title, primary }) => ({ goalId, title, primary })),
         rationale: version.rationale,
         needIds: [...new Set(version.context.parts.map(item => item.needId))] };
@@ -485,7 +503,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       const project = read(projectId);
       const actor = workspaces.authorize(user, project.owner, 'project.read');
       const items = feedbackItems(project);
-      const ready = approved(project).flatMap(({ draftId, versionId, title }) => {
+      const ready = approved(project).flatMap(({ draftId, versionId, title, requirement_number }) => {
         const draft = find(project.drafts, draftId);
         if (draft.releases?.length || project.changes?.some(c => c.draftId === draftId &&
           c.versionId === versionId && c.pull.state !== 'closed')) return [];
@@ -495,7 +513,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
           const implementation = find(items,p.needId).implementation;
           return implementation?.status === '已上线' && implementation.at >= draft.decisions.at(-1).at;
         })) return [];
-        return [{ id: draftId, version: versionId, title, acceptance: version.sections.acceptance }];
+        return [{ id: draftId, version: versionId, title, requirement_number, acceptance: version.sections.acceptance }];
       });
       const reports = actor.permissions.includes('project.write')
         ? items.filter(n => kindOf(n) === 'bug').map(n => ({ ...n, flow: flowFor(project, n) })) : [];
@@ -631,7 +649,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
         const project = accessible(user, projectId, delivery ? 'project.deliver' : 'project.write');
         const arbitration = revising && (body.overrides?.length || needsDecisionManager(
           project.drafts.find(d => d.id === body.draftId)?.versions.at(-1)?.review?.scope, body.selection));
-        if (['save-goal', 'review-goal', 'link-goal'].includes(command) ||
+        if (['save-goal', 'review-goal', 'link-goal', 'number-prd'].includes(command) ||
             arbitration ||
             (command === 'decide-draft' && !project.drafts.some(d => d.id === body.draftId && d.repair)) ||
             (command === 'opportunity' && ['move','decide'].includes(body.operation))) {
@@ -667,7 +685,8 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
       }
       let result;
       try {
-        const operation = ['prepare-draft', 'decide-draft'].includes(command) ? command + '/' + digest(body) : command;
+        const operation = ['prepare-draft', 'decide-draft', 'number-prd'].includes(command) ? command + '/' + digest(body) : command;
+        const issue = command === 'number-prd' || (command === 'decide-draft' && body.verdict === 'accepted');
         result = await mutate(load, user.id + '/' + key, operation, async project => {
           if (['save-goal', 'link-goal', 'record-evidence', 'assess-goal', 'review-goal'].includes(command)) {
             requireThat(body.revision === project.revision, 409, '项目已更新，请刷新后核对证据。');
@@ -951,6 +970,15 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
               draft.versions.push(next);
               return { id: draft.id, versionId: next.id };
             }
+            case 'number-prd': {
+              const { draftId, versionId } = z.object({ draftId: id, versionId: id }).strict().parse(body);
+              const draft = find(project.drafts, draftId);
+              const decision = draft.decisions.at(-1);
+              requireThat(!draft.repair && !draft.allocation && decision?.verdict === 'accepted'
+                && decision.versionId === versionId && draft.versions.at(-1).id === versionId,
+              409, '只能为已采纳且尚无编号的当前 PRD 补号。');
+              return { id: draftId };
+            }
             case 'ask-question':
             case 'answer-question':
             case 'decide-draft': {
@@ -986,6 +1014,13 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
             }
             default:
               throw new HttpError(404, '找不到此操作。');
+          }
+        }, (project, result) => {
+          if (issue) numberDraft(project, result, user.id);
+          if (command === 'connect-repository') {
+            const entries = allocatedNumbers(project.drafts);
+            requireThat(!entries.length || storage.bindRequirementNumbers('github:' + project.repo.id, entries),
+              409, '项目已有需求编号与目标仓库冲突，未关联仓库。');
           }
         });
       } finally {

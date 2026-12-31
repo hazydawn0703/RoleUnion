@@ -15,8 +15,10 @@ export function opportunityStage(o) {
     : '已有新的反馈人提出同类需求。请先统一主目标，再由 Agent 复评。' };
 }
 
-export function decisionPanel(review, hintId, syncPrd = false) {
+export function decisionPanel(review, hintId, syncPrd = false, externalNotice = '') {
   const id = escape(hintId);
+  const notice = externalNotice || '采纳后由 RoleUnion 自动分配需求编号'
+    + (syncPrd ? '，并将本版正式 PRD 提交到仓库默认分支。' : '。');
   return '<h4>产品决策</h4><div role="status" id="' + id + '">'
     + (review.ready ? '<p data-edit-warning hidden>改动尚未评审，请先生成新版本或撤销改动。</p>'
       : '<div class="approval-note">' + escape(review.reason) + '</div>') + '</div>'
@@ -25,7 +27,7 @@ export function decisionPanel(review, hintId, syncPrd = false) {
     + ' type="submit" value="accepted"' + (review.ready ? '' : ' disabled') + '>采纳并投入</button>'
     + '<button type="button" data-decide value="deferred">暂缓观察</button>'
     + '<button type="button" data-decide value="rejected">不采纳并归档</button></div>'
-    + '<small>' + (syncPrd ? '采纳后会自动将本版正式 PRD 提交到仓库默认分支。' : '采纳仅确认本版 PRD 和方案投入。')
+    + '<small>' + escape(notice)
     + '合并代码与发布仍需单独授权。</small>';
 }
 

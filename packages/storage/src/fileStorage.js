@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, unlinkSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
 
 function readJsonFile(filePath) {
@@ -89,4 +89,39 @@ export class FileStorage {
     return project;
   }
 
+  numberLedger(scope) {
+    const key = createHash('sha256').update(scope).digest('hex');
+    const file = join(this.baseDir, 'requirement-numbers', key + '.json');
+    const ledger = existsSync(file) ? readJsonFile(file) : { counters: {}, reservations: {} };
+    return { file, ledger };
+  }
+
+  bindRequirementNumbers(scope, entries) {
+    const { file, ledger } = this.numberLedger(scope);
+    const taken = new Set(Object.values(ledger.reservations).map(r => r.month + '-' + r.serial));
+    for (const { prdId, month, serial } of entries) {
+      const previous = ledger.reservations[prdId];
+      if (previous?.month === month && previous.serial === serial) continue;
+      const key = month + '-' + serial;
+      if (previous || taken.has(key)) return false;
+      taken.add(key);
+      ledger.reservations[prdId] = { month, serial };
+      ledger.counters[month] = Math.max(ledger.counters[month] ?? 0, serial);
+    }
+    this.atomicWrite(file, ledger);
+    return true;
+  }
+
+  // Single-instance storage. Reserve before saving the decision so a failed save can
+  // reclaim the same serial on retry and deleting a project never frees a number.
+  reserveRequirementNumber(scope, draftId, month, minimum) {
+    const { file, ledger } = this.numberLedger(scope);
+    if (Object.hasOwn(ledger.reservations, draftId)) return ledger.reservations[draftId];
+    const serial = Math.max(ledger.counters[month] ?? 0, minimum) + 1;
+    if (!Number.isSafeInteger(serial)) throw new RangeError('需求编号序列异常。');
+    ledger.counters[month] = serial;
+    ledger.reservations[draftId] = { month, serial };
+    this.atomicWrite(file, ledger);
+    return ledger.reservations[draftId];
+  }
 }

@@ -3,9 +3,9 @@ import { projectFields } from './productRules.js';
 
 // Derive the queue from live project records. Polling must not claim a task or grant write access.
 export function engineeringTasks(projectId, approved, reports) {
-  const tasks = approved.map(({ id, version, title, acceptance }) => ({
+  const tasks = approved.map(({ id, version, title, acceptance, requirement_number }) => ({
     kind: 'implement', dedup_key: [projectId, 'prd', id, version].join('/'),
-    prd_id: id, version, title, acceptance,
+    prd_id: id, version, title, acceptance, ...(requirement_number && { requirement_number }),
   }));
   for (const report of reports) {
     const { flow, id } = report;

@@ -79,6 +79,7 @@ function repositoryPanel(project, action, installUrl) {
 const pullState = { open: '评审中', merged: '已合并', closed: '已关闭' };
 const pullLink = pull => el('a', { href: pull.url, target: '_blank', rel: 'noreferrer' }, 'PR #' + pull.number);
 const waiting = draft => !draft.supersededBy && !draft.decisions.some(r => r.versionId === draft.versions.at(-1).id);
+const numberedTitle = (title, code) => code ? code + ' · ' + title : title;
 
 function deliveryPanel(project, action, write, navigate) {
   const deliver = project.permissions.includes('project.deliver');
@@ -87,7 +88,8 @@ function deliveryPanel(project, action, write, navigate) {
     const decision = d.decisions.at(-1);
     if (decision?.verdict !== 'accepted') return [];
     const v = d.versions.find(v => v.id === decision.versionId);
-    return [{ draftId: d.id, versionId: v.id, title: v.sections.title, repair: d.repair }];
+    return [{ draftId: d.id, versionId: v.id, title: v.sections.title, repair: d.repair,
+      requirement_number: d.allocation?.code }];
   }) : project.approved;
   return [block(el('h2', {}, 'Agent 交付'),
     muted('让工程 Agent 通过 Workspace MCP 查看已采纳的版本和验收条件。'),
@@ -96,7 +98,7 @@ function deliveryPanel(project, action, write, navigate) {
     project.takeover && button('刷新交付进度', () => action('refresh-delivery', {})))),
     block(el('h2', {}, '已采纳 · ' + approved.length),
       !approved.length && muted('采纳后的 PRD 和修复单会显示在这里。'),
-      approved.map(d => row(el('strong', {}, d.title), traceLink('prd:' + d.draftId + ':' + d.versionId),
+      approved.map(d => row(el('strong', {}, numberedTitle(d.title, d.requirement_number)), traceLink('prd:' + d.draftId + ':' + d.versionId),
         write && button(d.repair ? '查看修复单' : '查看 PRD', () => navigate(d.repair ? 'defects' : 'prds', d.draftId)),
         deliver && (!write || project.takeover?.pull.state === 'merged') && button('复制工程变更指令', () =>
           copy('通过 RoleUnion MCP 为项目 ' + project.id + ' 的 PRD ' + d.draftId + ' 版本 ' + d.versionId + ' 起草工程变更。', '已复制工程变更指令。'))))),
@@ -149,9 +151,9 @@ function planEvidence(project, decision) {
   });
 }
 
-function exportVersion(project, version) {
+function exportVersion(project, version, code) {
   const markdown = Object.entries(sections).map(([key, label]) =>
-    (key === 'title' ? '# ' + version.sections[key] : '## ' + label + '\n\n' + (version.sections[key] || '无'))).join('\n\n');
+    (key === 'title' ? '# ' + numberedTitle(version.sections[key], code) : '## ' + label + '\n\n' + (version.sections[key] || '无'))).join('\n\n');
   const evidence = version.context.parts.map(item => {
     const sources = project.plans.find(plan => plan.id === item.planning.planId).sources;
     const plans = item.planning.evidence.map(ref => {
@@ -178,7 +180,7 @@ function exportVersion(project, version) {
   const url = URL.createObjectURL(new Blob([markdown, '\n\n## 投入理由与目标\n\n', version.rationale, '\n\n', goals,
     '\n\n', version.context.opportunities.map(o => solutionSummary(o.solutions)).join('\n'),
     '\n\n## 需求与依据\n\n', evidence, '\n'], { type: 'text/markdown;charset=utf-8' }));
-  const download = el('a', { href: url, download: 'roleunion-prd-' + version.id.slice(0, 8) + '.md' });
+  const download = el('a', { href: url, download: 'roleunion-prd-' + (code || version.id.slice(0, 8)) + '.md' });
   download.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -568,7 +570,7 @@ async function openProject(path, session) {
       view();
     } }, items.map(item => el('option', {
       value: item.id, selected: item.id === draft.id,
-    }, draftStatus(item, item.versions.at(-1)) + ' · ' + item.versions.at(-1).sections.title)));
+    }, draftStatus(item, item.versions.at(-1)) + ' · ' + numberedTitle(item.versions.at(-1).sections.title, item.allocation?.code))));
     const versions = el('select', { 'aria-label': '草案版本', onchange: event => {
       versionId = event.target.value;
       view();
@@ -600,7 +602,11 @@ async function openProject(path, session) {
       el('div', { className: 'card-heading' }, el('h2', {}, version.sections.title),
         badge(state ? el('span', { 'data-review-label': true }, state.label) : draftStatus(draft, version),
           decision?.verdict || (state?.ready ? 'accepted' : 'review'))),
-      row(traceLink(recordKey), muted(new Set(version.context.parts.map(p => p.needId)).size + ' 条原始反馈'), links),
+      row(decision?.verdict === 'accepted' && !draft.repair && (draft.allocation
+        ? el('strong', {}, '需求编号 ' + draft.allocation.code)
+        : project.permissions.includes('member.manage') && version === latest
+          && button('补领需求编号', () => action('number-prd', { draftId: draft.id, versionId: version.id }))),
+      traceLink(recordKey), muted(new Set(version.context.parts.map(p => p.needId)).size + ' 条原始反馈'), links),
     ];
     const explanation = decision && identity('决策说明', decision.reason);
     let content;
@@ -635,7 +641,8 @@ async function openProject(path, session) {
           && button('复制工程变更指令', () => navigator.clipboard.writeText(
             '通过 RoleUnion MCP 为项目 ' + project.id + ' 的 PRD ' + draft.id + ' 版本 ' + version.id + ' 起草工程变更。')),
         version.blocked && el('div', { className: 'blocking-banner' }, '此版本缺少完整的影响范围或发生频率，已拦截评审与导出。补齐需求后，请重新生成 PRD。'),
-        decision?.verdict === 'accepted' && !version.blocked && button(iconLabel('download', '导出 Markdown'), () => exportVersion(project, version), 'primary')),
+        decision?.verdict === 'accepted' && !version.blocked && button(iconLabel('download', '导出 Markdown'),
+          () => exportVersion(project, version, draft.allocation?.code), 'primary')),
       !state && version === latest && discussion(draft.id, version.id, draft.questions, !decision && !draft.supersededBy),
       decision?.verdict === 'accepted' && !version.blocked && block(el('h2', {}, '上线与回访'),
         draft.releases?.map(r => el('a', { href: r.url, target: '_blank', rel: 'noreferrer' }, date(r.at) + ' · ' + r.requests.length + ' 条回访')),
@@ -699,7 +706,7 @@ async function openProject(path, session) {
       const label = tab === 'defects' ? '修复单' : 'PRD';
       const items = project.drafts.filter(d => d.repair === (tab === 'defects'));
       return block(el('h2', {}, label), items.length
-        ? items.map(draft => details(draft.title, traceLink('prd:' + draft.draftId + ':' + draft.versionId),
+        ? items.map(draft => details(numberedTitle(draft.title, draft.requirement_number), traceLink('prd:' + draft.draftId + ':' + draft.versionId),
         Object.entries(sections).map(([key, label]) => identity(label, draft[key])),
         discussion(draft.draftId, draft.versionId, draft.questions, draft.pending)))
         : muted('暂无' + label + '。'));
