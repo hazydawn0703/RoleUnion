@@ -89,14 +89,16 @@ export async function proposeChange(github, project, version, input) {
     .map(item => [JSON.stringify(item), item])).values()];
   requireThat(scenarios.length > 0, 422, 'PRD 版本缺少验收场景。');
   const approvedAcceptance = version.sections.acceptance;
+  const code = project.drafts.find(draft => draft.id === input.draftId)?.allocation?.code;
   const record = { id: changeId, projectId: project.id, draftId: input.draftId, versionId: input.versionId,
+    ...(code && { requirement_number: code }),
     specs: input.specifications.map(file => file.path), scenarios, approvedAcceptance };
   const files = [...input.specifications, { path: changePath(changeId), content: json({
     ...record, design: input.design, tasks: input.tasks.map(description => ({ description, done: false })),
     acceptance: scenarios.map(item => ({ ...item, evidence: '' })), approvedAcceptanceEvidence: '',
   }) }];
   const pull = await github.draftPull(project.repo, { branch: 'roleunion/change-' + project.id + '-' + changeId,
-    baseSha: input.baseSha, title: 'RoleUnion 变更 · ' + version.sections.title,
+    baseSha: input.baseSha, title: 'RoleUnion 变更 · ' + (code ? code + ' · ' : '') + version.sections.title,
     body: '已采纳 PRD 版本 ' + input.versionId + '\n\n' + version.sections.acceptance, files });
   return { ...record, pull };
 }
@@ -124,7 +126,8 @@ export async function refreshPull(github, repo, record, takeover = false) {
   } else {
     const change = await readJson(snapshot, changePath(record.id));
     requireThat(change?.id === record.id && change.projectId === record.projectId && change.draftId === record.draftId
-      && change.versionId === record.versionId && change.approvedAcceptance === record.approvedAcceptance
+      && change.versionId === record.versionId && change.requirement_number === record.requirement_number
+      && change.approvedAcceptance === record.approvedAcceptance
       && JSON.stringify(change.scenarios) === JSON.stringify(record.scenarios)
       && JSON.stringify(change.specs) === JSON.stringify(record.specs), 409, '合并提交中的变更与采纳版本不一致。');
     try { validateChange(change); } catch (error) { requireThat(false, 422, error.message); }

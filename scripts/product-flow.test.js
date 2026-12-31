@@ -826,16 +826,23 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const issue = await act('ask-question', question);
     await act('decide-draft', { ...review, verdict: 'accepted', reason: 'Ready.' }, 409);
     await act('answer-question', { ...review, question_id: issue.id, answer: 'Yes.' });
-    await act('decide-draft', { ...review, verdict: 'accepted', reason: 'Ready.' });
+    await memberAction(editor, 'number-prd', review, 403);
+    await memberAction(viewer, 'number-prd', review, 403);
+    await act('number-prd', review, 409);
+    const { requirement_number: number } = await act('decide-draft', { ...review, verdict: 'accepted', reason: 'Ready.' });
+    assert.match(number, /^R-\d{4}-001$/);
+    await act('number-prd', review, 409);
     await act('suggest-revision',review,409);
     const invested = await get();
+    assert.equal(invested.drafts.find(d=>d.id===draft.id).allocation.code, number);
+    assert.equal((await api(path,{cookie:viewer})).approved.find(d=>d.draftId===draft.id).requirement_number,number);
     for (const o of invested.opportunities) {
       assert.equal(o.stage,'投入');
       assert.deepEqual(o.history.at(-1).solutions[0].changes,['Refunds']);
       assert.equal(o.pending.length,0);
     }
     const tasks = (await mcp(cookie,'list_engineering_tasks',{project_id:id})).tasks;
-    assert(tasks.some(t => t.kind==='implement' && t.prd_id===draft.id && t.version===regenerated.versionId));
+    assert(tasks.some(t => t.kind==='implement' && t.prd_id===draft.id && t.version===regenerated.versionId && t.requirement_number===number));
     await mcp(other,'list_engineering_tasks',{project_id:id},404);
     assert.equal((await get()).needs.find(n => n.id === first.id).implementationStatus, '待开发');
     const statusUpdate = { needId: first.id, revision: (await get()).revision, status: '已上线', reason: 'Verified production', release: '' };
@@ -854,6 +861,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     const lookup = (cookie,query) => api('/trace-search',{cookie,body:{workspace:'owner',query}});
     assert((await lookup(cookie, 'Finance FB-0001')).hits.some(hit => hit.key === 'need:' + pool.needs[0].id));
     assert((await lookup(cookie,combinedVersion.id)).hits.some(hit=>hit.key===prdKey));
+    assert((await lookup(cookie,number)).hits.some(hit=>hit.key===prdKey));
     assert(combinedVersion.context.parts.every(p=>p.part.change==='Refunds'));
     await act('decide-draft',{...review,verdict:'accepted',reason:'Duplicate'},409);
     const pending = (await feedback(invite)).followups;
@@ -873,6 +881,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     Object.assign(state.pulls[takeover.number - 1], { state: 'merged', mergeSha: 'c'.repeat(40) });
     assert.equal((await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() })).mode, 'full');
     const version = await mcp(cookie, 'read_approved_prd', { project_id: id, prd_id: draft.id });
+    assert.equal(version.requirement_number, number);
     assert.equal(version.versionId, regenerated.versionId);
     assert.deepEqual(version.goals.map(g => g.primary), [true, false]);
     assert.equal(version.rationale, versions.at(-1).rationale);
@@ -884,12 +893,16 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() }, 422);
     const changeFile = state.pullFiles.get(change.number).find(file => file.path.endsWith('change.json'));
     const record = JSON.parse(changeFile.content);
+    assert.equal(record.requirement_number, number);
     record.tasks[0].done = true;
     record.approvedAcceptanceEvidence = 'Order export regression suite';
     record.acceptance.forEach(item => { item.evidence = 'Order export regression test'; });
     changeFile.content = JSON.stringify(record);
     await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() }, 409);
     state.verifiedHead = 'e'.repeat(40);
+    changeFile.content = JSON.stringify({ ...record, requirement_number:'R-2501-999' });
+    await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() }, 409);
+    changeFile.content = JSON.stringify(record);
     const delivery = await mcp(cookie, 'refresh_delivery', { projectId: id, requestId: randomUUID() });
     assert.equal(delivery.changes[0].pull.state, 'merged');
     assert(delivery.releases.some(release => release.needId === first.id));
@@ -1029,6 +1042,8 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await act('record-release',{...refRepair,url:'https://example.org/fix'},409);
     await act('decide-draft',{...refRepair,verdict:'accepted',reason:'Reproduced'});
     const readyRepair = await get();
+    assert.equal(readyRepair.drafts.find(d=>d.id===refRepair.draftId).allocation,undefined);
+    await act('number-prd',refRepair,409);
     assert.equal(readyRepair.needs.find(n=>n.id===bug.id).flow.stage,'修复中');
     assert(readyRepair.trace.items.some(i=>i.type==='修复单'&&i.links.includes('need:'+bug.id)));
     await act('record-release',{...refRepair,url:'https://example.org/fix'});

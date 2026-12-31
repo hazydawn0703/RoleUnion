@@ -202,6 +202,61 @@ async function draftFixture(t) {
   return {model,calls,act,get,read,opportunity,initial,owner,projectId,projects,conversationId,id,storage};
 }
 
+test('PRD receipts survive retries and restarts, track a repository or workspace and never reuse a number after a project moves', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'roleunion-numbers-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const storage = new FileStorage(dir);
+  const owner = {id:'owner'};
+  const start = storage => createProjects({storage});
+  const service = start(storage);
+  async function historical(repo) {
+    const id = randomUUID();
+    await service.create(owner,{workspaceId:owner.id,name:'Archive',goal:'Manage orders'},id);
+    const project = storage.getProject('discovery',id);
+    project.repo = repo;
+    const drafts = [0,1].map(()=> {
+      const versionId = randomUUID();
+      return {id:randomUUID(), versions:[{id:versionId}], decisions:[{versionId,verdict:'accepted'}]};
+    });
+    project.drafts = drafts;
+    storage.saveProject('discovery',project);
+    const claim = (index,api=service,key=randomUUID()) => api.action(owner,id,'number-prd',{
+      draftId:drafts[index].id, versionId:drafts[index].versions[0].id,
+    },key);
+    return {claim, id, drafts};
+  }
+  const a = await historical(), b = await historical();
+  const key = randomUUID();
+  const [first,again,second] = await Promise.all([a.claim(0,service,key),a.claim(0,service,key),b.claim(0)]);
+  assert.deepEqual(first,again);
+  assert.match(first.requirement_number,/^R-\d{4}-001$/);
+  assert.match(second.requirement_number,/-002$/);
+  const restarted = start(new FileStorage(dir));
+  assert.deepEqual(await a.claim(0,restarted,key),first);
+  await assert.rejects(a.claim(0,restarted), {status:409});
+  const project = storage.getProject('discovery',b.id);
+  assert.deepEqual(project.drafts[0].decisions,b.drafts[0].decisions);
+  assert.equal(project.drafts[1].allocation,undefined);
+  project.repo = {id:70};
+  const entry = {prdId:b.drafts[0].id,month:second.requirement_number.split('-')[1],serial:2};
+  assert.equal(storage.bindRequirementNumbers('github:70',[entry]),true);
+  assert.equal(storage.bindRequirementNumbers('github:70',[entry]),true);
+  assert.equal(storage.bindRequirementNumbers('github:70',[
+    {...entry,prdId:randomUUID(),serial:12},{...entry,prdId:randomUUID()}]),false);
+  storage.saveProject('discovery',project);
+  assert.match((await b.claim(1,restarted)).requirement_number,/-003$/);
+  const same = await historical({id:70}), independent = await historical({id:71});
+  assert.match((await same.claim(0)).requirement_number,/-004$/);
+  assert.match((await independent.claim(0)).requirement_number,/-001$/);
+  const interrupted = await historical();
+  const faulty = new FileStorage(dir);
+  faulty.saveProject = () => { throw Error('disk write interrupted'); };
+  await assert.rejects(interrupted.claim(0,start(faulty)),/disk write interrupted/);
+  assert.equal(storage.getProject('discovery',interrupted.id).drafts[0].allocation,undefined);
+  assert.match((await a.claim(1)).requirement_number,/-004$/);
+  assert.match((await interrupted.claim(0,restarted)).requirement_number,/-003$/);
+});
+
 test('without goals or a repository, automatic analysis and review precede one product decision, release and verification', async t => {
   const {model,calls,act,get,read,opportunity,initial,owner,projectId,projects,conversationId,id}=await draftFixture(t);
   assert.deepEqual(calls,['advise','draft','review']);
@@ -225,8 +280,10 @@ test('without goals or a repository, automatic analysis and review precede one p
   await assert.rejects(act('record-release',release),{status:409});
   const key = randomUUID();
   const decide = (verdict='accepted') => projects.action(owner,projectId,'decide-draft',{...ref,verdict},key);
-  await decide();
-  await decide();
+  const [firstDecision,replay] = await Promise.all([decide(),decide()]);
+  assert.deepEqual(firstDecision,replay);
+  assert.match(firstDecision.requirement_number,/^R-\d{4}-001$/);
+  assert.equal(get().drafts[0].allocation.code,firstDecision.requirement_number);
   await assert.rejects(decide('rejected'),{status:409});
   await assert.rejects(act('decide-draft',{...ref,verdict:'accepted'}),{status:409});
   assert.equal(get().drafts[0].decisions.length,1);
@@ -467,7 +524,7 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
     project.grouping[partId] = candidateId;
     project.groupingHistory.push({ partId, from: candidateId, to: candidateId });
     const draftId = randomUUID(), versionId = randomUUID();
-    project.drafts.push({ id: draftId, decisions: [{ versionId, verdict: 'accepted' }], versions: [{ id: versionId, sections: { title: 'Old PRD' },
+    project.drafts.push({ id: draftId, allocation:{code:'R-2612-008'}, decisions: [{ versionId, verdict: 'accepted' }], versions: [{ id: versionId, sections: { title: 'Old PRD' },
       context: { sha: 'code', planId: project.planId, candidateIds: [candidateId], unresolved: [], parts: [{ id: partId, candidateId, needId, part }] } }] });
     const conversationId = randomUUID();
     project.conversations.push({ id: conversationId, userId: 'submitter', proposalId: randomUUID(), proposed: [{ kind: 'request', problem: 'Need', context: 'Context', outcome: 'Outcome', quotes: ['Need'] }] });
@@ -503,6 +560,7 @@ test('incomplete requirements are blocked throughout the pipeline; disconnect pr
     assert.equal(writes, stopped);
     await act('connect-repository', { repoId: 12, installation: 1, branch: 'main' });
     assert.equal(get().repo.name, next.name);
+    assert.equal(storage.reserveRequirementNumber('github:12',randomUUID(),'2612',0).serial,9);
     assert.match(get().drafts[0].versions[0].context.parts[0].part.references[0].url, /team\/original\//);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

@@ -9,6 +9,7 @@ import { interview } from '../apps/server/src/interview.js';
 import { createModel } from '../apps/server/src/llmAccess.js';
 import { measureAnalysis, measureRepository } from '../apps/server/src/analysisMetrics.js';
 import { engineeringTasks, registerProjectTools } from '../apps/server/src/projectTools.js';
+import { numberMonth, requirementCode } from '../apps/server/src/requirementNumbers.js';
 import { feedbackFlow } from '../apps/server/src/feedbackFlow.js';
 import { collect, portfolio, recommend, invest, reviewDraft, suggestRevision, updateOpportunity, decideOpportunity, reopenDeferred } from '../apps/server/src/portfolio.js';
 import { decisionTrace } from '../apps/server/src/trace.js';
@@ -472,6 +473,17 @@ test('Studio extracts visible HTML labels and cells without changing Markdown', 
     error => error instanceof HttpError && error.status === 422);
 });
 
+test('requirement numbers follow Shanghai calendar months and never wrap after 999', () => {
+  assert.equal(numberMonth(new Date('2026-12-31T15:59:59Z')), '2612');
+  assert.equal(numberMonth(new Date('2026-12-31T16:00:00Z')), '2701');
+  assert.equal(requirementCode('2701', 1), 'R-2701-001');
+  assert.equal(requirementCode('2612', 1000), 'R-2612-1000');
+  for (const serial of [0, -1, 1.5, '2', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => requirementCode('2612', serial), RangeError);
+  }
+  assert.throws(() => requirementCode('2613', 1), RangeError);
+});
+
 test('engineering tasks carry stable source keys and never convert an unconfirmed defect to implementation', () => {
   const approved = [{ id: 'approved', version: 'v1', acceptance: '列表不可见', title: '下架', owner: 'private' }];
   const issue = { kind: 'bug', problem: '导出失败', context: '点击导出', outcome: '完成下载',
@@ -481,6 +493,9 @@ test('engineering tasks carry stable source keys and never convert an unconfirme
     { ...report, id: 'investigating', flow: feedbackFlow(issue, { id: 'repair' }) },
     { ...report, id: 'unrelated', flow: feedbackFlow({ kind: 'request' }) }];
   const queue = engineeringTasks('a', approved, reports);
+  const numbered = engineeringTasks('a', [{ ...approved[0], requirement_number: 'R-2612-001' }], reports);
+  assert.deepEqual(numbered.tasks[0], { ...queue.tasks[0], requirement_number: 'R-2612-001' });
+  assert.equal(numbered.tasks[1].requirement_number, undefined);
   assert.deepEqual(queue.tasks.map(t => [t.kind, t.dedup_key]), [
     ['implement', 'a/prd/approved/v1'], ['reproduce', 'a/feedback/report'],
   ]);

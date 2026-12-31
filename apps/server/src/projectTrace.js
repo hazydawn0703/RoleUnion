@@ -57,7 +57,9 @@ export function projectTrace(project, full) {
       released:feedbackItems(project).some(n=>sources.has(n.id) && n.implementation?.status==='已上线' && n.implementation.at>=verdict?.at),
       versions:(full ? d.versions : [last]).map(v=>{
         const decision = d.decisions.find(x=>x.versionId===v.id);
-        return { id:v.id,title:v.sections.title,at:full ? v.at : undefined,number:d.versions.indexOf(v)+1,
+        const code = decision?.verdict === 'accepted' && d.allocation?.code;
+        return { id:v.id,title:code ? code + ' · ' + v.sections.title : v.sections.title,
+          at:full ? v.at : undefined,number:d.versions.indexOf(v)+1,
           status:full ? decisions[decision?.verdict] || (d.supersededBy ? '已合并' : d.repair ? '待评审' : '待决策') : '',
           detail:summary(Object.values(v.sections),full ? [v.rationale,summary(v.context.goals?.map(g=>g.title)),...v.context.parts.map(p=>summary(p.part.title,p.part.change))] : []),
           needs:full ? v.context.parts.map(p=>p.needId) : [],
