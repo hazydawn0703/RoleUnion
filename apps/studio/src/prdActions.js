@@ -56,12 +56,71 @@ function explainDecision(button) {
   field.focus();
 }
 
+function toggleRevision(button) {
+  const section = button.closest('[data-review-target="revise"]');
+  const reading = section.querySelector('[data-prd-reading]');
+  const form = section.querySelector('form');
+  const editing = button.hasAttribute('data-edit-prd');
+  reading.hidden = editing;
+  form.hidden = !editing;
+  if (editing) {
+    form.elements.namedItem('title').focus();
+  } else {
+    form.reset();
+    for (const field of form.querySelectorAll('[data-edited]')) field.removeAttribute('data-edited');
+    updateApproval(section.closest('.decision-card'));
+    reading.querySelector('button').focus();
+  }
+}
+
+function toggleRewrite(button) {
+  const row = button.closest('.scope-change');
+  const field = row.querySelector('textarea');
+  const preview = row.querySelector('label span');
+  const editor = row.querySelector('.scope-rewrite');
+  const edit = row.querySelector('[data-edit-change]');
+  if (button === edit) {
+    field.dataset.before = field.value;
+    preview.textContent = field.defaultValue;
+    editor.hidden = false;
+    field.focus();
+    return;
+  }
+  if (button.hasAttribute('data-finish-change') && !field.reportValidity()) return;
+  if (button.hasAttribute('data-undo-change')) field.value = field.dataset.before;
+  if (button.hasAttribute('data-restore-change')) field.value = field.defaultValue;
+  delete field.dataset.before;
+  preview.textContent = field.value;
+  editor.hidden = true;
+  row.querySelector('[data-restore-change]').hidden = field.value === field.defaultValue;
+  trackDecisionEdit(field);
+  edit.focus();
+}
+
+function trackScopeChange(row, control) {
+  const checkbox = row.querySelector('input');
+  const field = row.querySelector('textarea');
+  const changed = field.value !== field.defaultValue;
+  row.querySelector('small').textContent = field.value.length + ' / ' + field.maxLength;
+  if (field.dataset.editName) field.name = changed ? field.dataset.editName : '';
+  field.toggleAttribute('data-edited', checkbox.checked && changed);
+  field.setCustomValidity(checkbox.checked && !field.value.trim() ? '请写明改动内容，或取消勾选该项。' : '');
+  if (control !== checkbox) return;
+  const plan = row.closest('.scope-plan');
+  const total = plan.querySelectorAll('input').length;
+  plan.querySelector('[data-selected-count]').textContent = '已选 ' + plan.querySelectorAll('input:checked').length + '/' + total;
+  const form = field.form;
+  form.querySelector('button[type=submit]').disabled = !!form.querySelector('.scope-editor:not(:has(:checked))');
+}
+
 // Keep polling from replacing edits. Approval always refers to the last reviewed version.
 export function trackDecisionEdit(control) {
   const card = control.closest('.decision-card');
   if (!card) return;
   const changed = control.matches('[type=checkbox],[type=radio]') ? control.checked !== control.defaultChecked : control.value !== control.defaultValue;
   control.toggleAttribute('data-edited', changed);
+  const row = control.closest('.scope-change');
+  if (row) trackScopeChange(row, control);
   const decision = control.closest('[data-decision-id]');
   if (decision) {
     const field = decision.querySelector('[data-decision-answer]');
@@ -78,15 +137,22 @@ export function trackDecisionEdit(control) {
   }
   const choice = control.closest('[data-choice]');
   if (choice) {
-    if (choice.disabled) return;
     const field = choice.querySelector('textarea');
     if (control.type === 'radio') {
       field.hidden = !!control.value;
+      field.required = !field.hidden;
       if (!field.hidden) field.focus();
     }
-    choice.querySelector('[role=alert]').textContent = '';
+    choice.querySelector('[role=alert]').textContent = control === field && !field.value.trim() ? '请填写具体做法。' : '';
+    const list = choice.closest('.review-check');
+    pending.delete(list);
+    refreshAdvice(list);
     return;
   }
+  updateApproval(card);
+}
+
+function updateApproval(card) {
   const warning = card.querySelector('[data-edit-warning]');
   if (!warning) return;
   const unsaved = !!card.querySelector('.decision-editor [data-edited], [data-change-decision]:checked');
@@ -111,82 +177,36 @@ export function decisionChanges(control) {
   return overrides.length ? {overrides} : {};
 }
 
-function adviceItems(list) {
-  return [...list.querySelectorAll('.agent-advice')].flatMap((node, index) => {
-    const pick = node.querySelector('[data-pick]');
-    if (!pick) return [];
+function adviceSelection(list) {
+  const items = list.querySelectorAll('.agent-advice');
+  const selection = [];
+  items.forEach((node, index) => {
     const choice = node.querySelector('[data-choice]');
-    const selected = choice.querySelector('input:checked');
+    const selected = choice?.querySelector('input:checked');
+    if (!selected) return;
     const decision = choice.dataset.choice;
     const recommendation = node.querySelector('[data-recommendation]').textContent;
-    const custom = selected?.value === '';
+    const custom = selected.value === '';
     const answer = custom ? choice.querySelector('textarea').value.trim()
-      : choice.hasAttribute('data-single') && selected ? recommendation : selected?.value ?? '';
+      : choice.hasAttribute('data-single') ? recommendation : selected.value;
+    if (!answer) return;
     // Applying a routine recommendation is not a new business decision.
     const data = { index, recommendation, decision, answer: decision || custom ? answer : '' };
     if (custom && !decision) data.custom = true;
-    return [{ node, pick, choice, data, answer, adopted: pick.dataset.adopted === answer }];
+    selection.push(data);
   });
+  return { selection, total: items.length };
 }
 
-function requireAnswers(items) {
-  const missing = items.find(i => !i.answer);
-  if (!missing) return true;
-  const { choice } = missing;
-  const field = choice.querySelector('textarea');
-  choice.querySelector('[role=alert]').textContent = field.hidden ? '请先选择一种处理方式。' : '请填写你的处理方式。';
-  (field.hidden ? choice.querySelector('input') : field).focus({ preventScroll:true });
-  choice.scrollIntoView({ block:'center' });
-  return false;
-}
-
-// Retry a failed save with the exact same revision until a decision is withdrawn.
+// A failed save can reuse the revision until any answer or confirmed decision changes.
 const pending = new WeakMap();
 
 function refreshAdvice(list) {
-  const items = adviceItems(list);
-  const count = items.filter(i => i.adopted).length;
-  const all = count > 0 && count === items.length;
-  for (const { node, pick, choice, adopted } of items) {
-    choice.disabled = adopted;
-    pick.ariaPressed = String(adopted);
-    pick.toggleAttribute('data-edited', adopted);
-    pick.disabled = adopted;
-    pick.textContent = adopted ? '已采纳' : '采纳建议';
-    node.querySelector('[data-unpick]').hidden = !adopted;
-  }
-  const bulk = list.querySelector('[data-apply-advice]');
-  bulk.hidden = false;
-  bulk.disabled = all;
-  bulk.textContent = all ? '已采纳' : '采纳全部建议';
-  bulk.classList.toggle('primary', !all);
+  const {selection, total} = adviceSelection(list);
   const write = list.querySelector('[data-write]');
-  write.hidden = false;
-  write.disabled = !all;
-  write.textContent = pending.has(list) ? '重试保存并复评' : '写入修订稿并复评';
-  list.querySelector('.agent-offer [role=status]').textContent = adviceProgress(count, items.length);
-}
-
-function toggleAdvice(button) {
-  const list = button.closest('.review-check');
-  const node = button.closest('.agent-advice');
-  const items = adviceItems(list).filter(i => !node || i.node === node);
-  if (button.hasAttribute('data-unpick')) {
-    delete items[0].pick.dataset.adopted;
-    pending.delete(list);
-  } else {
-    if (!requireAnswers(items)) return;
-    for (const {pick, answer} of items) pick.dataset.adopted = answer;
-  }
-  refreshAdvice(list);
-  if (node) {
-    const write = list.querySelector('[data-write]');
-    if (write.disabled) node.querySelector('button:not([hidden]):enabled').focus({preventScroll:true});
-    else {
-      write.focus({preventScroll:true});
-      list.scrollIntoView({block:'start'});
-    }
-  } else list.querySelector('[data-write]').focus({preventScroll:true});
+  write.disabled = !total || selection.length !== total;
+  write.textContent = pending.has(list) ? '重试保存并复评' : '开始复评';
+  list.querySelector('.agent-offer [role=status]').textContent = adviceProgress(selection.length, total);
 }
 
 async function suggest(button, generate, save) {
@@ -195,8 +215,8 @@ async function suggest(button, generate, save) {
   const form = card.querySelector('[data-review-target="revise"] form');
   const status = list.querySelector('.agent-offer [role=status]');
   const write = button.hasAttribute('data-write');
-  const items = adviceItems(list);
-  if (!form || (write ? !items.length || items.some(i => !i.adopted) : items.length)) return;
+  const {selection, total} = adviceSelection(list);
+  if (!form || (write && (!total || selection.length !== total))) return;
   if (write && card.querySelector('.decision-editor [data-edited]')) {
     status.textContent = '请先保存或撤销手动修改，以免被覆盖。';
     return;
@@ -204,7 +224,7 @@ async function suggest(button, generate, save) {
   const fields = [...form.elements].filter(f => f.name && f.type !== 'hidden' && f.name !== 'reason');
   const original = fields.map(f => ({ name:f.name, value:f.value, readOnly:f.readOnly }));
   const progress = write ? '正在写入修订稿…' : '正在生成建议…';
-  status.textContent = write ? '将全部建议写入同一版本，完成后自动保存并重新评审。' : 'Agent 正在逐项生成建议。';
+  status.textContent = write ? 'Agent 正在按你的选择修订 PRD，完成后自动保存并复评。' : 'Agent 正在逐项生成建议。';
   try {
     const changes = write ? decisionChanges(form) : {};
     await withPrdLock(button, progress, async showReview => {
@@ -215,11 +235,9 @@ async function suggest(button, generate, save) {
         if (nodes.length !== result.recommendations.length) throw Error('建议数量与评审问题不一致，请重试。');
         nodes.forEach((node,i) => { node.innerHTML = recommendationText(result.recommendations[i], true); });
         list.dataset.edited = '';
-        button.remove();
-        refreshAdvice(list);
         return;
       }
-      changes.selection = items.map(i => i.data);
+      changes.selection = selection;
       if (!pending.has(list)) {
         const result = await generate(form, changes);
         if (!list.isConnected) return;
@@ -229,17 +247,24 @@ async function suggest(button, generate, save) {
             !original.some(({name, value}) => sections[name] !== value)) throw Error('未生成有效修订，请重试。');
         pending.set(list, sections);
       }
-      const summary = '按已确认的 ' + changes.selection.length + ' 项建议统一修订。';
-      const details = changes.selection.map(i => i.answer || i.recommendation).join('；');
+      const summary = '按所选的 ' + selection.length + ' 项处理方式统一修订。';
+      const details = selection.map(i => i.answer || i.recommendation).join('；');
       showReview();
       await save(form, pending.get(list), (summary + details).length <= 1500 ? summary + details : summary, changes);
       pending.delete(list);
     });
+    if (!write && list.isConnected) {
+      button.removeAttribute('data-suggest');
+      button.setAttribute('data-write', '');
+      refreshAdvice(list);
+      list.querySelector('[data-choice] input')?.focus({preventScroll:true});
+      list.scrollIntoView({block:'start'});
+    }
   } catch (error) {
     if (write) refreshAdvice(list);
     else button.textContent = '重试生成';
     status.textContent = error.message;
-    list.scrollIntoView({block:'start'});
+    if (!card.querySelector('[data-review-error]:not([hidden])')) status.scrollIntoView({block:'nearest'});
   }
 }
 
@@ -274,8 +299,9 @@ export function handleReviewClick(target, generate, save) {
   const button = target.closest('button');
   if (!button || button.disabled || button.closest('.decision-card[aria-busy=true]')) return false;
   if (button.hasAttribute('data-decide')) explainDecision(button);
+  else if (button.matches('[data-edit-prd], [data-cancel-prd]')) toggleRevision(button);
+  else if (button.closest('.scope-change')) toggleRewrite(button);
   else if (button.hasAttribute('data-check-boundary')) void checkBoundary(button, save);
-  else if (button.matches('[data-pick], [data-unpick], [data-apply-advice]')) toggleAdvice(button);
   else if (button.matches('[data-suggest], [data-write]')) void suggest(button, generate, save);
   else if (button.dataset.reviewJump) jumpToReview(button);
   else return false;
@@ -296,6 +322,17 @@ export function withPrdAcceptance(control, work) {
 
 export function withPrdReview(control, work, progress = '正在重新评审…') {
   return withPrdLock(control, progress, showReview => {
+    const editor = control.form?.closest('.decision-editor');
+    if (editor) {
+      const adjusting = control.form.querySelector('.scope-editor');
+      if (adjusting && (editor.querySelector('[data-review-target="revise"] [data-edited]') ||
+          editor.closest('.decision-card').querySelector('[data-change-decision]:checked'))) {
+        throw Error('正文或业务决定有未保存的改动，请先保存或撤销，再调整方案。');
+      }
+      if (!adjusting && editor.querySelector('.scope-editor [data-edited]')) {
+        throw Error('方案有未保存的改动，请先保存或撤销，再修订正文。');
+      }
+    }
     showReview();
     return work();
   });

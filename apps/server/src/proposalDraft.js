@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { acceptanceCriteria, draftSections } from './analysis.js';
 import { activeLink, goalSnapshot } from './goals.js';
@@ -8,11 +9,15 @@ import { decideOpportunity, invest, paused, recommend } from './portfolio.js';
 import { boundaryStatus } from './reviewBoundary.js';
 import { unresolved } from './productRules.js';
 import { feedbackItems, priorityScore, requireAssessment } from './requirements.js';
-import { selection } from './solutions.js';
+import { changeEdits, selection } from './solutions.js';
 
 const scopes = z.array(z.object({
-  opportunityId: z.uuid(), revision: z.string(), selected: selection.optional(),
+  opportunityId: z.uuid(), revision: z.string(), selected: selection.optional(), edits: changeEdits.optional(),
 })).min(1).max(12).refine(rows => new Set(rows.map(row => row.opportunityId)).size === rows.length);
+
+function sameSelection(a, b) {
+  return isDeepStrictEqual(a.selected.toSorted(), b.selected.toSorted()) && isDeepStrictEqual(a.edits, b.edits);
+}
 
 export function pendingProduct(draft) {
   return !draft.repair && !draft.supersededBy && !draft.decisions.length;
@@ -141,7 +146,7 @@ export async function prepareDraft(project, input, by, { advise, generate, revie
   });
   const last = same?.versions.at(-1);
   if (last && checkedBoundary(last) === 'verified' && freshDraft(project, last, board) && !last.review.blockers.length && requests.every(r =>
-    !r.selected || r.selected.join() === last.context.opportunities.find(o => o.id === r.opportunityId).selected.join())) {
+    !r.selected ? !r.edits : sameSelection(r, last.context.opportunities.find(o => o.id === r.opportunityId)))) {
     return { id: same.id, versionId: last.id, shared: true };
   }
   requireThat(!prior.some(d => d.questions?.some(unresolved)), 409, '请先处理阻塞问题和待确认修订。');
@@ -149,9 +154,10 @@ export async function prepareDraft(project, input, by, { advise, generate, revie
     !board.some(item => item.id === o.id && item.pending.length))), 409, '请同时选择原组合中的其他机会。');
   const opportunities = [];
   for (const [index, view] of views.entries()) {
-    const proposal = await recommend(project, view, advise, requests[index].selected);
+    const { selected, edits } = requests[index];
+    const proposal = await recommend(project, view, advise, selected, edits);
     opportunities.push({ id: view.id, title: view.title, evidenceKey: view.evidenceKey,
-      adjusted: Boolean(requests[index].selected), ...proposal });
+      adjusted: Boolean(selected), ...proposal });
   }
   const updated = opportunityBoard(project);
   for (const o of opportunities) o.revision = updated.find(item => item.id === o.id).revision;
@@ -177,7 +183,7 @@ export async function prepareDraft(project, input, by, { advise, generate, revie
     inputForReview.scopeChanged = last.context.planId !== context.planId || last.context.sha !== context.sha ||
       opportunities.some(o => {
         const priorScope = last.context.opportunities.find(s => s.id === o.id);
-        return priorScope.evidenceKey !== o.evidenceKey || priorScope.selected.toSorted().join() !== o.selected.toSorted().join();
+        return priorScope.evidenceKey !== o.evidenceKey || !sameSelection(priorScope, o);
       });
   }
   const result = await review(inputForReview);
@@ -202,7 +208,7 @@ export function decideProduct(project, board, version, body, by) {
   for (const scope of version.context.opportunities) {
     const view = board.find(o => o.id === scope.id);
     if (verdict === 'accepted') {
-      invest(project, view, scope.revision, scope.selected, by, strategyKey(project), rationale);
+      invest(project, view, scope.revision, scope.selected, by, strategyKey(project), rationale, scope.edits);
     } else {
       decideOpportunity(project, board, scope, verdict, rationale, by, strategyKey(project));
     }

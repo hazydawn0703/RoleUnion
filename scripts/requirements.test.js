@@ -164,6 +164,7 @@ async function draftFixture(t) {
     },
     draft:async data=>{
       calls.push('draft');
+      model.lastDraft = data;
       assert.deepEqual(data.goals,[]);
       assert.equal(data.opportunities[0].solutions.length,1);
       return {title:'Manage uploads',problem:'Mistakes',userScenarios:'Remove',currentBehavior:'No removal',
@@ -306,6 +307,45 @@ test('without goals or a repository, automatic analysis and review precede one p
   assert(!opportunityBoard(live)[0].canInvest);
 });
 
+test('editing a single selected change updates the reviewed scope and investment without changing the source or history', async t => {
+  const { model, act, read, opportunity, initial, id } = await draftFixture(t);
+  const { selected } = initial.versions[0].context.opportunities[0];
+  const [first, second] = selected;
+  const prepare = (keys, edits) => act('prepare-draft', { opportunities: [{
+    opportunityId:id, revision:opportunity().revision, selected:keys, edits,
+  }] });
+  let review;
+  model.review = data => {
+    review = data;
+    return assessDraft(data);
+  };
+  const original = await prepare(selected);
+  const before = read().drafts[0].versions;
+  const edit = 'Archive without showing the archived badge';
+  const edits = { [second]:edit };
+  await assert.rejects(prepare(undefined, edits), { status:422 });
+  await assert.rejects(prepare([first], edits), { status:422 });
+  await assert.rejects(prepare(selected, { [second]:' Confirm removal ' }), { status:422 });
+  await assert.rejects(prepare(selected, { [second]:'  ' }), { name:'ZodError' });
+  await assert.rejects(prepare(selected, { [second]:'A'.repeat(1001) }), { name:'ZodError' });
+  await assert.rejects(prepare(selected, { 'bad-key':edit }), { name:'ZodError' });
+  const updated = await prepare(selected, { [second]:' ' + edit + ' ' });
+  assert.notEqual(updated.versionId, original.versionId);
+  assert.equal((await prepare(selected, edits)).versionId, updated.versionId);
+  const expected = ['Confirm removal', edit];
+  assert.deepEqual(model.lastDraft.prior, before.at(-1).sections);
+  assert.deepEqual(model.lastDraft.opportunities[0].solutions[0].changes, expected);
+  assert.equal(review.scopeChanged, true);
+  assert.deepEqual(review.solutions[0].changes, expected);
+  const { versions } = read().drafts[0];
+  assert.deepEqual(versions.slice(0, -1), before);
+  assert.deepEqual(versions.at(-1).context.opportunities[0].edits, edits);
+  assert.deepEqual(versions.at(-1).review.scope.changes, expected);
+  await act('decide-draft', {draftId:updated.id, versionId:updated.versionId, verdict:'accepted'});
+  assert.deepEqual(opportunity().history.at(-1).solutions[0].changes, expected);
+  assert.deepEqual(opportunity().solutions[0].changes, ['Confirm removal', 'Archive']);
+});
+
 test('a pending draft without a boundary review can be checked once without rewriting or losing its original version', async t => {
   const {model,act,read,initial,storage,opportunity}=await draftFixture(t);
   const project=read();
@@ -409,7 +449,8 @@ test('proposal refresh preserves human scope, review failures never invest, and 
   await action('process',{needId:failed.needs[0].id});
   const [o]=(await wait()).opportunities;
   const selected=[o.solutions[1].id+':0'];
-  await action('prepare-draft',{opportunities:[{opportunityId:o.id,revision:o.revision,selected}]});
+  const edits = { [selected[0]]:'Confirm once' };
+  await action('prepare-draft',{opportunities:[{opportunityId:o.id,revision:o.revision,selected,edits}]});
   assert.equal(reviewInput.scopeChanged,true);
   assert.equal(reviewInput.previous.sections.scope,'One item');
   const adjusted = ref(get().drafts[0]);
@@ -421,6 +462,7 @@ test('proposal refresh preserves human scope, review failures never invest, and 
   assert.deepEqual(reviewInput.previous.sections,proposal.versions.at(-2).sections);
   assert.equal(proposal.versions.at(-1).context.parts.length,2);
   assert.deepEqual(proposal.versions.at(-1).context.opportunities[0].selected,selected);
+  assert.deepEqual(reviewInput.solutions[0].changes, ['Confirm once']);
   await assert.rejects(action('decide-draft',{...adjusted,verdict:'accepted'}),{status:409});
   await action('decide-draft',{...ref(proposal),verdict:'accepted'});
   const extra=await submit('Third');

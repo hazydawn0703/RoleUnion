@@ -594,10 +594,35 @@ test('decision forms preserve each opportunity revision and the exact changes se
     {opportunityId:'first',revision:'rev-first',selected:['shared:1']},
     {opportunityId:'second',revision:'rev-second',selected:['shared:0']},
   ]);
+  const edit = '置顶只影响排序，客户侧不显示 <置顶> 标识。';
+  form.set('edit-first/shared:1','   ');
+  assert.throws(() => draftInput(form),/写明改动内容/);
+  form.set('edit-first/shared:1',' ' + edit + ' ');
+  form.set('edit-second/shared:1','这一项已取消勾选');
+  const [first, second] = draftInput(form).opportunities;
+  assert.deepEqual(first.edits,{'shared:1':edit});
+  assert.equal(second.edits,undefined);
+  const updated = scopeFields(items,{adjust:[{id:'first', ...first}]});
+  assert.match(updated,/class="scope-plan" open/);
+  assert.match(updated,/已选 1\/2/);
+  assert.match(updated,/data-finish-change>完成改写/);
+  assert.match(updated,/data-restore-change [^>]+ hidden>恢复原文/);
+  assert.match(updated,/name="edit-first\/shared:1">置顶只影响排序，客户侧不显示 &lt;置顶&gt; 标识。<\/textarea>/);
+  assert.doesNotMatch(updated,/<置顶>/);
+  assert.deepEqual(solution.changes,['Help','Tour']);
   const brief = decisionBrief(adjust,{summary:'<Review>', risks:'<Risk>', blockers:['<Unknown>']}, {history:true});
   assert.match(brief,/A &amp; B/);
   assert.match(brief,/&lt;Unknown&gt;/);
   assert.doesNotMatch(brief,/<(?:strange|Guide|Review|Risk|Unknown)>/);
+});
+
+test('the PRD reading view uses formatted plain text and exposes only the manual edit entry', async () => {
+  const {prdReading} = await import('../apps/studio/src/solutionFields.js');
+  const html = prdReading({title:'<Title>', acceptance:'1. 核实范围'}, {title:'标题', acceptance:'验收标准'});
+  assert.match(html,/data-edit-prd>手动修订/);
+  assert.match(html,/&lt;Title&gt;[\s\S]*<ol>[\s\S]*核实范围/);
+  assert.doesNotMatch(html,/<Title>|<input|<textarea|contenteditable/);
+  assert.doesNotMatch(prdReading({ title:'只读' }, { title:'标题' }, false),/手动修订|<button/);
 });
 
 test('one review checklist counts the same unresolved issues as adoption, excluding optional suggestions', async () => {
@@ -613,6 +638,7 @@ test('one review checklist counts the same unresolved issues as adoption, exclud
   assert.match(html, /&lt;规则&gt;/);
   assert.doesNotMatch(html, /手动修订|data-review-jump="revise"/);
   assert.match(html, /data-suggest>生成修订建议/);
+  assert.doesNotMatch(html, /data-write|data-choice/);
   assert.doesNotMatch(reviewChecklist(initial), /button|<规则>/);
   const optional = {id:'optional',kind:'suggestion',text:'补充备注'};
   const answer = {text:'已说明'};
@@ -650,16 +676,15 @@ test('Agent recommendations pair with their own blocker and the decision explana
   assert.match(page,/可见性[\s\S]*先撤回再检查 &lt;链接&gt;[\s\S]*留存[\s\S]*保留快照/);
   assert.equal(page.match(/需你决定/g).length,1);
   assert.equal(page.match(/data-single/g).length,2);
-  assert.equal(page.match(/value="agent" checked/g).length,2);
+  assert.equal(page.match(/value="agent"/g).length,2);
+  assert.doesNotMatch(page,/ checked/);
   assert.equal(page.match(/其他处理方式/g).length,2);
   assert.match(page,/确认期限 &amp; 成本/);
   assert.doesNotMatch(page,/data-suggest|预览修订稿/);
   assert.equal(page.match(/data-write/g).length,1);
-  assert.match(page,/data-write disabled>写入修订稿并复评/);
-  assert.match(page,/已采纳 0\/2 项/);
+  assert.match(page,/<\/ol><div class="agent-offer">.*已完成 0\/2 项.*data-write disabled>开始复评/);
   assert.match(page,/填写处理方式/);
-  assert.equal(page.match(/data-pick aria-pressed="false">采纳建议/g).length,2);
-  assert.match(page,/data-apply-advice>采纳全部建议/);
+  assert.doesNotMatch(page,/采纳全部建议|采纳建议|撤销采纳|写入修订稿并复评|data-pick|data-unpick|data-apply-advice/);
   assert.doesNotMatch(reviewChecklist(review),/data-suggest|data-pick|data-apply-advice|data-write/);
   assert.doesNotMatch(reviewChecklist({...review,blocking:[{text:'先确认需求'}]}, {editable:true}),
     /data-suggest|data-pick|data-apply-advice|data-write/);
@@ -691,10 +716,58 @@ test('each trade-off has two independent unselected options and a custom answer,
   assert.equal(new Set(radios.map(r => r[1])).size, 3);
   assert.equal(page.match(/其他处理方式/g).length, 3);
   assert.equal(page.match(/maxlength="1500"[^>]* hidden/g).length, 3);
-  assert.equal(page.match(/ checked/g).length, 1);
-  assert.match(page,/value="agent" checked><span>采用 Agent 建议/);
+  assert.doesNotMatch(page,/ checked/);
+  assert.match(page,/value="agent"><span>采用 Agent 建议/);
   assert.doesNotMatch(page, /手动修订|<确认>/);
   assert.doesNotMatch(reviewChecklist(review), /<input|<textarea|data-pick|<确认>/);
+});
+
+test('review unlocks only after explicit choices and nonblank custom instructions, and reacts to edits', async () => {
+  const {trackDecisionEdit} = await import('../apps/studio/src/prdActions.js');
+  const button = {}, status = {};
+  const list = {
+    querySelector: key => key === '[data-write]' ? button : status,
+    querySelectorAll: () => rows,
+  };
+  const rows = ['采用建议', '决定'].map((text, index) => {
+    const field = {value:'', focus() {}};
+    const radio = {type:'radio', value:index ? '分阶段' : 'agent', checked:false};
+    const choice = {
+      dataset:{choice:index ? '请负责人选择：同时发布，或分阶段。' : ''},
+      hasAttribute: () => !index, closest: () => list,
+      querySelector: key => key === 'textarea' ? field : key === 'input:checked' ? radio.checked && radio : {},
+    };
+    for (const control of [radio, field]) {
+      control.matches = () => control === radio;
+      control.toggleAttribute = () => {};
+      control.closest = key => key === '.decision-card' ? {} : key === '[data-choice]' ? choice : null;
+    }
+    return {radio, field, querySelector: key => key === '[data-choice]' ? choice : {textContent:text}};
+  });
+  const [{radio, field}, second] = rows;
+  radio.checked = true;
+  trackDecisionEdit(radio);
+  assert.ok(button.disabled);
+  assert.match(status.textContent, /已完成 1\/2 项/);
+  second.radio.checked = true;
+  trackDecisionEdit(second.radio);
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, '开始复评');
+  radio.value = '';
+  trackDecisionEdit(radio);
+  assert.ok(!field.hidden && button.disabled);
+  field.value = '  ';
+  trackDecisionEdit(field);
+  assert.ok(button.disabled);
+  field.value = '仅影响排序';
+  trackDecisionEdit(field);
+  assert.equal(button.disabled, false);
+  field.value = '';
+  trackDecisionEdit(field);
+  assert.ok(button.disabled);
+  radio.value = 'agent';
+  trackDecisionEdit(radio);
+  assert.ok(field.hidden && !button.disabled);
 });
 
 test('acceptance reports its current step and releases the decision card after a timeout', async () => {
@@ -732,6 +805,12 @@ test('re-review holds edits and actions on the current card only, including when
     removeAttribute: () => { card.busy = false; },
   };
   const save = { textContent:'保存新版本并重新评审', closest:() => card };
+  const editor = { querySelector: () => field };
+  for (const adjusting of [true, false]) {
+    const form = { closest: () => editor, querySelector: () => adjusting };
+    await assert.rejects(withPrdReview({...save,form}, assert.fail),/未保存的改动/);
+    assert.ok(!card.busy && !accept.disabled && !field.readOnly);
+  }
   for (const success of [false, true]) {
     const call = withPrdReview(save, async () => {
       assert.equal(field.readOnly,true);

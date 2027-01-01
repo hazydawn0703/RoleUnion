@@ -358,7 +358,7 @@ export function createProjects({ github, gitlab, deployKeys, analysis, storage }
     if (feedbackItems(project).some(n => n.work?.status === 'queued' && scopes.some(o => o.pending.includes(n.id)))) return;
     await prepareDraft(project, scopes.map(o => {
       const adjusted = earlier?.find(s => s.id === o.id && s.adjusted);
-      return { opportunityId: o.id, revision: o.revision, selected: adjusted?.selected };
+      return { opportunityId: o.id, revision: o.revision, selected: adjusted?.selected, edits: adjusted?.edits };
     }), 'AI', draftTools(project));
   }
 
