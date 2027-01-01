@@ -382,6 +382,14 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
     await start();
     assert.match(await (await request('/')).text(), /RoleUnion/);
     assert.match(await (await fetch(address + studio + '/')).text(), /提交需求/);
+    for (const prefix of [workspace, studio]) {
+      const css = await (await fetch(address + prefix + '/styles.css')).text();
+      assert.match(css, /@import url\("\.\/controls\.css"\)/);
+      const controls = await (await fetch(address + prefix + '/controls.css')).text();
+      assert.match(controls, /field-sizing: content/);
+      assert.match(controls, /resize: none/);
+      assert.match(controls, /::-webkit-scrollbar-thumb/);
+    }
     for (const path of ['/attachmentTypes.js', '/whaleStage.js', '/whaleStage.css', '/transcriptTools.js']) {
       assert.equal((await fetch(address + studio + path)).status, 200, path);
       assert.equal((await fetch(address + workspace + path)).status, 404, path);

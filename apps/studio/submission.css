@@ -80,7 +80,6 @@
 }
 .transcript[hidden] { display: none; }
 .transcript { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.feedback-page :is(.transcript, .submitted-items, .request-history ol) { scrollbar-width: thin; scrollbar-color: #4866be99 #91ace824; }
 .submitted { flex: none; gap: 10px; padding: 16px 20px; }
 .submitted-items { display: grid; gap: 8px; max-height: max(3lh, 16cqh); overflow-y: auto; }
 .submitted h2, .request-history h2 { display: flex; gap: 8px; align-items: center; }
@@ -136,8 +135,8 @@
   box-shadow: 0 3px 8px #28345b14, 0 10px 32px #28345b09; backdrop-filter: blur(20px);
 }
 .composer textarea {
-  grid-area: 1 / 2; padding: 5px 4px; min-height: 34px; max-height: 18cqh; field-sizing: content;
-  resize: none; overflow-y: auto; border: 0; background: transparent; font-size: 16px; line-height: 1.5;
+  grid-area: 1 / 2; padding: 5px 4px; min-height: 34px; max-height: max(58px, 40cqh);
+  overflow-y: auto; border: 0; background: transparent; font-size: 16px; line-height: 1.5;
 }
 .composer textarea:focus-visible { outline: none; }
 .composer textarea::placeholder { color: var(--muted); }

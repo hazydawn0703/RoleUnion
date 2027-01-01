@@ -7,7 +7,7 @@ import { ModelHttpError } from './llmAccess.js';
 import { adjudicate, BoundaryReviewError, boundaryStatus, boundaryRules, compareEvidence, reviewBoundary, reviewSchema, revisionOverrides } from './reviewBoundary.js';
 export { revisionOverrides };
 
-import { solution, proposals, selection, choose, propose, reuse } from './solutions.js';
+import { solution, proposals, selection, changeEdits, choose, propose, reuse } from './solutions.js';
 
 const note = z.string().trim().min(1).max(1500);
 const command = z.discriminatedUnion('operation', [
@@ -93,6 +93,7 @@ export async function reviewDraft(model, { sections, solutions, needs, evidence,
   try {
     const result = await model('prd-review', [
       '独立评审这份尚未批准的 PRD。逐项核对原始诉求、验收场景、所选改动和已有证据。',
+      '方案标题、收益或风险与本轮改动不一致时，以具体改动为准。',
       'summary 说明覆盖程度。risks 说明可行性、工作量依据、影响范围与不确定性，未经核实的代码行为和成本必须标为未知。',
       'before 仅列出改动章节的旧文，applied 是本次已采纳的修订指示。以实际正文核对，不以采纳建议代替核销。',
       boundaryRules,
@@ -135,7 +136,7 @@ function revisionFailure(error, count) {
 }
 
 export async function suggestRevision(model, { sections, solutions, needs, evidence, blockers, recommendations, selection: selected, scope, overrides }, fields) {
-  requireThat(selected || !recommendations?.length, 422, '请先采纳全部建议，再统一写入修订稿。');
+  requireThat(selected || !recommendations?.length, 422, '请为每个评审问题选择处理方式，再开始复评。');
   const batch = confirmedBatch(selected, blockers, recommendations);
   const {changes,decisions} = reviewBoundary({
     solutions, previous:{review:{scope, blockers}}, overrides:revisionOverrides.parse(overrides),
@@ -281,13 +282,15 @@ async function recordAdvice(opportunity, view, advise, by) {
   return event;
 }
 
-export async function recommend(state, view, advise, selected) {
+export async function recommend(state, view, advise, selected, edits) {
   requireThat(view?.pending.length && !paused(view), 409, '请先核对待处理的产品机会。');
   const opportunity = state.opportunities.find(o => o.id === view.id);
   if (selected !== undefined) {
-    const solutions = choose(view, selection.parse(selected));
-    return { selected, solutions, reason: '按本次调整的范围起草，等待产品负责人决策。' };
+    edits = changeEdits.optional().parse(edits);
+    const solutions = choose(view, selection.parse(selected), edits);
+    return { selected, edits, solutions, reason: '按本次调整的范围起草，等待产品负责人决策。' };
   }
+  requireThat(edits === undefined, 422, '请先选择需要修订的改动。');
   const advice = opportunity.history.findLast(e => e.type === 'AI 建议' && e.evidenceKey === view.evidenceKey)
     ?? await recordAdvice(opportunity, view, advise, 'AI');
   const first = opportunity.solutions.find(s => s.id === advice.solutionIds[0]);
@@ -296,11 +299,11 @@ export async function recommend(state, view, advise, selected) {
 }
 
 // Only the server's authorized PRD acceptance operation can record an investment.
-export function invest(state, view, revision, selected, by, strategy, reason) {
+export function invest(state, view, revision, selected, by, strategy, reason, edits) {
   requireThat(view?.pending.length && view.revision === revision && !paused(view), 409, '机会或证据已更新，请重新核对草案。');
   requireThat(view.canInvest, 409, '投入前请统一主目标。');
   const opportunity = state.opportunities.find(o => o.id === view.id);
-  const solutions = choose(view, selection.parse(selected));
+  const solutions = choose(view, selection.parse(selected), changeEdits.optional().parse(edits));
   const decision = { at: new Date().toISOString(), by, type: '决策', stage: '投入', strategy, primary: view.primary,
     title: view.title, reason: note.parse(reason), revisit: '上线后按原始反馈和验收条件回访。', selected, solutions,
     sources: view.pending, users: view.users, recent: view.recent };

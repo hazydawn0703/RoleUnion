@@ -7,32 +7,60 @@ export function solutionSummary(solutions = []) {
   return solutions.map(s => s.title + ' · ' + s.changes.join('、')).join('\n');
 }
 
-export function solutionList(o, selection) {
-  const selected = new Set(selection);
+export function solutionList(o) {
   if (!o.solutions?.length) return '<p>暂时没有方案，可补充方案或重新评估。</p>';
   return '<div class="solution-list">' + o.solutions.map(s =>
     '<section class="solution"><strong>' + escape(s.title) + '</strong> <small>' + escape(s.origin) + '</small>'
     + '<p>预期收益 · ' + escape(s.benefit) + '</p><p>成本与风险 · ' + escape(s.costRisk) + '</p>'
-    + s.changes.map((change, i) => {
-      const key = s.id + ':' + i;
-      return selection ? '<label><input type="checkbox" name="change-' + escape(o.id) + '" value="' + escape(key) + '"'
-        + (selected.has(key) ? ' checked' : '') + '> ' + escape(change) + '</label>'
-        : '<div>· ' + escape(change) + '</div>';
-    }).join('') + '</section>').join('') + '</div>';
+    + s.changes.map(change => '<div>· ' + escape(change) + '</div>').join('') + '</section>').join('') + '</div>';
+}
+
+function scopePlan(id, solution, ref) {
+  let count = 0;
+  const rows = solution.changes.map((change, index) => {
+    const key = solution.id + ':' + index;
+    const checked = ref.selected.includes(key);
+    if (checked) count++;
+    const saved = ref.edits?.[key];
+    const value = escape(saved ?? change);
+    const name = escape('edit-' + id + '/' + key);
+    const label = escape(solution.title + '，第 ' + (index + 1) + ' 项改动');
+    return '<div class="scope-change">'
+      + '<label><input type="checkbox" name="change-' + escape(id) + '" value="' + escape(key) + '"'
+      + (checked ? ' checked' : '') + '><span>' + value + '</span></label>'
+      + '<div class="scope-tools"><button type="button" data-edit-change aria-label="改写' + label + '">改写</button>'
+      + '<button type="button" data-restore-change aria-label="恢复原文，' + label + '" hidden>恢复原文</button></div>'
+      + '<div class="scope-rewrite" hidden><textarea rows="2" maxlength="1000" aria-label="' + label
+      + '" ' + (saved ? 'name' : 'data-edit-name') + '="' + name + '">' + value + '</textarea>'
+      + '<div class="scope-tools"><small>' + (saved ?? change).length + ' / 1000</small>'
+      + '<button type="button" data-undo-change>取消改写</button>'
+      + '<button type="button" data-finish-change>完成改写</button></div></div></div>';
+  }).join('');
+  const title = escape(solution.title).replace(/^推荐[：:]\s*/, '<b>推荐</b>');
+  return '<details class="scope-plan"' + (count ? ' open' : '') + '><summary>'
+    + '<span>' + title + '</span><span data-selected-count aria-live="polite">已选 ' + count + '/' + solution.changes.length + '</span></summary>'
+    + '<div class="scope-context"><p><strong>预期收益</strong>' + escape(solution.benefit) + '</p>'
+    + '<p><strong>成本与风险</strong>' + escape(solution.costRisk) + '</p></div>'
+    + '<div class="scope-changes">' + rows + '</div></details>';
 }
 
 export const canPrepare = o => o?.canInvest && o.pending.length > 0 && !['观察','暂缓','归档','已解决'].includes(o.stage);
 
 export function scopeFields(opportunities, { adjust, combine = false } = {}) {
-  return opportunities.map(o => {
+  const hint = adjust ? '<p class="scope-hint">勾选本轮要做的改动，可逐条改写。生成新版本后，原方案和历史版本会保留。</p>' : '';
+  return hint + opportunities.map(o => {
     const ref = adjust?.find(item => item.id === o.id);
     const scope = '<input name="scope" type="' + (combine ? 'checkbox' : 'hidden') + '" value="'
       + escape(o.id + '/' + o.revision) + '">';
     if (combine) return '<label class="scope-choice">' + scope + escape(o.title) + ' · ' + o.pending.length + ' 条反馈</label>';
     if (!ref) return scope;
-    return '<fieldset><legend>' + escape(o.title) + '</legend>' + scope
+    const active = new Set(ref.selected.map(key => key.split(':')[0]));
+    const plans = o.solutions.toSorted((a, b) => Number(active.has(b.id)) - Number(active.has(a.id)));
+    return '<fieldset class="scope-editor" aria-label="' + escape(o.title) + '">'
+      + (opportunities.length > 1 ? '<legend>' + escape(o.title) + '</legend>' : '') + scope
       + '<input type="hidden" name="adjust" value="' + escape(o.id) + '">'
-      + solutionList(o, ref.selected) + '</fieldset>';
+      + plans.map(solution => scopePlan(o.id, solution, ref)).join('')
+      + '<small role="status">请为这个机会至少选择一项改动。</small></fieldset>';
   }).join('');
 }
 
@@ -44,6 +72,12 @@ export function draftInput(fields) {
     if (adjust.includes(opportunityId)) {
       input.selected = fields.getAll('change-' + opportunityId);
       if (!input.selected.length) throw Error('请为每个机会至少选择一项改动。');
+      for (const key of input.selected) {
+        const text = fields.get('edit-' + opportunityId + '/' + key);
+        if (text === null) continue;
+        if (!text.trim()) throw Error('请写明改动内容，或取消勾选该项。');
+        (input.edits ??= {})[key] = text.trim();
+      }
     }
     return input;
   });
@@ -130,6 +164,13 @@ export function readingText(text) {
     ).join('') + '</' + block.tag + '>').join('') + '</div>';
 }
 
+export function prdReading(values, labels, editable = true) {
+  return '<div data-prd-reading>' + (editable ? '<button type="button" data-edit-prd>手动修订</button>' : '')
+    + '<dl class="criteria">' + Object.entries(labels).map(([key, label]) =>
+      '<dt>' + escape(label) + '</dt><dd>' + readingText(values[key] || '无') + '</dd>').join('')
+    + '</dl></div>';
+}
+
 function issueText(text) {
   const split = text.match(/^([^：:\r\n]{2,42})(?:[：:](?!\/)|\r?\n)\s*(?=\S)/u);
   if (!split && text.length <= 44 && !text.includes('\n')) return '<span>' + escape(text) + '</span>';
@@ -144,14 +185,14 @@ function decisionFields(decision) {
   const options = decision.replace(/^请负责人选择[：:]\s*/u, '').replace(/。$/u, '').split(/，\s*或/u).map(s => s.trim());
   const pair = options.length === 2 && options.every(Boolean) && options[0] !== options[1];
   const name = 'choice-' + ++choiceId;
-  const radio = (label, value, checked = false) => '<label><input type="radio" name="' + name + '" value="' + escape(value)
-    + '"' + (checked ? ' checked' : '') + '><span>' + escape(label) + '</span></label>';
+  const radio = (label, value) => '<label><input type="radio" name="' + name + '" value="' + escape(value)
+    + '"><span>' + escape(label) + '</span></label>';
   return '<fieldset class="human-choice" data-choice="' + escape(decision) + '"' + (pair ? '' : ' data-single')
     + (decision ? '><legend>需你决定</legend>' : ' aria-label="处理方式">')
     + (decision && !pair ? '<p>' + escape(decision) + '</p>' : '')
-    + (pair ? options.map(option => radio(option, option)).join('') : radio('采用 Agent 建议', 'agent', true))
+    + (pair ? options.map(option => radio(option, option)).join('') : radio('采用 Agent 建议', 'agent'))
     + radio('其他处理方式', '')
-    + '<textarea aria-label="填写处理方式" rows="2" maxlength="1500" placeholder="写下你希望如何处理，Agent 会按此修订" hidden></textarea>'
+    + '<textarea aria-label="填写处理方式" rows="2" maxlength="1500" placeholder="请填写具体做法（必填），Agent 会按此修订" hidden></textarea>'
     + '<span class="choice-error" role="alert"></span></fieldset>';
 }
 
@@ -159,13 +200,11 @@ export function recommendationText(item, editable = false) {
   if (!item) return '';
   const body = '<p><strong>Agent 建议</strong><span data-recommendation>' + escape(item.recommendation) + '</span></p>';
   if (!editable) return body + (item.decision ? '<p><strong>需你决定</strong>' + escape(item.decision) + '</p>' : '');
-  return body + decisionFields(item.decision)
-    + '<div class="advice-actions"><button type="button" data-pick aria-pressed="false">采纳建议</button>'
-    + '<button type="button" data-unpick hidden>撤销采纳</button></div>';
+  return body + decisionFields(item.decision);
 }
 
 export function adviceProgress(count, total) {
-  return '已采纳 ' + count + '/' + total + ' 项。' + (count < total ? '请确认全部建议后一次写入。' : '写入后将自动保存新版本并重新评审。');
+  return '已完成 ' + count + '/' + total + ' 项。' + (count < total ? '请逐项选择处理方式。' : '将按你的选择修订 PRD，保存新版本并复评。');
 }
 
 function scopeSummary({ scope, total, ai }, canDecide) {
@@ -223,21 +262,19 @@ export function reviewChecklist(state, { editable = false, manager = false } = {
   return summary + '<section class="review-check" data-review-target="checklist" tabindex="-1">'
     + '<header><h4>采纳前需解决 · ' + total + ' 项</h4><span>' + counts.join('　·　') + '</span></header>'
     + (waitForOwner ? '<p>有问题已连续多轮未解决，整批建议等待负责人裁决。</p>' : '')
-    + (canSuggest ? '<div class="agent-offer">'
-      + '<button type="button" class="primary" data-apply-advice' + (hasAdvice ? '' : ' hidden') + '>采纳全部建议</button>'
-      + '<button type="button" class="primary" data-write disabled' + (hasAdvice ? '' : ' hidden') + '>写入修订稿并复评</button>'
-      + (hasAdvice ? '' : '<button type="button" class="primary" data-suggest>生成修订建议</button>')
-      + '<span role="status">' + (hasAdvice ? adviceProgress(0, ai.length)
-        : 'Agent 将为 ' + ai.length + ' 项评审问题提供建议，原稿不变。') + '</span></div>' : '')
     + '<ol>' + items.map((item, i) =>
       '<li><span class="issue-index" aria-hidden="true">' + (i+1) + '</span><div class="issue-copy">'
       + (counts.length > 1 ? '<small>' + item.source + '</small>' : '') + issueText(item.text)
       + (i < ai.length ? blockerReason(scope?.open[i]) + '<div class="agent-advice">'
-        + recommendationText(state.recommendations?.[i], canSuggest) + '</div>' : '') + '</div>'
+        + recommendationText(state.recommendations?.[i], canSuggest && hasAdvice) + '</div>' : '') + '</div>'
       + (editable && item.action ? '<button type="button" data-review-jump="discussion" data-question-id="'
         + escape(item.id) + '">' + item.action + '</button>' : '') + '</li>').join('')
     + '</ol>' + (!editable && !waitForOwner ? '<p>请联系项目编辑者处理。</p>'
       : editable && blocking.length ? '<p>请答复团队提问，并确认待处理的修订。</p>' : '')
+    + (canSuggest ? '<div class="agent-offer"><span role="status">' + (hasAdvice ? adviceProgress(0, ai.length)
+      : 'Agent 将为 ' + ai.length + ' 项评审问题提供建议，原稿不变。') + '</span>'
+      + '<button type="button" class="primary" ' + (hasAdvice ? 'data-write disabled>开始复评' : 'data-suggest>生成修订建议')
+      + '</button></div>' : '')
     + '</section>';
 }
 
@@ -273,7 +310,7 @@ export function decisionBrief(scopes, review, { history = false } = {}) {
 }
 
 export function solutionFields() {
-  return '<label>方案名称<input name="title" required maxlength="160"></label>'
+  return '<label>方案名称<textarea name="title" rows="1" required maxlength="160"></textarea></label>'
     + '<label>预期收益<textarea name="benefit" required maxlength="1000" rows="2"></textarea></label>'
     + '<label>成本与风险<textarea name="costRisk" required maxlength="1000" rows="2"></textarea></label>'
     + '<label>具体改动（每行一项，最多 20 项）<textarea name="changes" required rows="3"></textarea></label>';

@@ -58,6 +58,7 @@ const assets = {
   '/studioPlatform.js': ['text/javascript', new URL('src/studioPlatform.js', studio)],
   '/ui.js': ['text/javascript', new URL('src/ui.js', studio)],
   '/styles.css': ['text/css', new URL('styles.css', studio)],
+  '/controls.css': ['text/css', new URL('controls.css', studio)],
   '/review.css': ['text/css', new URL('review.css', studio)],
 };
 
@@ -137,7 +138,7 @@ export function createRoleUnionServer({ origin, github, gitlab, model, storage, 
             </main></body></html>`);
         return;
       }
-      const shared = ['/ui.js', '/studioPlatform.js', '/styles.css', '/lucide.css', '/lucide.woff2', '/brand-mark.png', '/favicon.ico'];
+      const shared = ['/ui.js', '/studioPlatform.js', '/styles.css', '/controls.css', '/lucide.css', '/lucide.woff2', '/brand-mark.png', '/favicon.ico'];
       const feedback = path === '/login' || path.startsWith('/submit/') || path.startsWith('/api/submit/')
         || path.startsWith('/api/email/') || path.startsWith('/api/feedback/')
         || ['/attachmentView.js', '/login.js', '/submission.js', '/submission.css', '/attachmentTypes.js',

@@ -9,7 +9,9 @@ export const solution = z.object({
 });
 export const proposals = z.array(solution).min(2).max(4)
   .refine(list => new Set(list.map(s => s.title)).size === list.length);
-export const selection = z.array(z.string().regex(/^[a-f0-9-]{36}:\d{1,2}$/)).max(60);
+const changeKey = z.string().regex(/^[a-f0-9-]{36}:\d{1,2}$/);
+export const selection = z.array(changeKey).max(60);
+export const changeEdits = z.record(changeKey, text);
 
 export function propose(opportunity, inputs, origin) {
   const solutions = opportunity.solutions ??= [];
@@ -24,12 +26,18 @@ export function propose(opportunity, inputs, origin) {
 }
 
 // A decision is an immutable snapshot of exactly the selected changes.
-export function choose(view, keys) {
+export function choose(view, keys, edits = {}) {
   const pending = new Set(keys);
+  requireThat(Object.keys(edits).every(key => pending.has(key)), 422, '只能修订本次选中的改动。');
   const selected = [];
   for (const item of view.solutions ?? []) {
-    const picked = item.changes.filter((_, i) => pending.delete(item.id + ':' + i));
-    if (picked.length) selected.push({ ...item, changes: picked });
+    const picked = item.changes.flatMap((change, i) => {
+      const key = item.id + ':' + i;
+      return pending.delete(key) ? [edits[key] ?? change] : [];
+    });
+    if (!picked.length) continue;
+    requireThat(new Set(picked).size === picked.length, 422, '同一方案内的改动不能重复。');
+    selected.push({ ...item, changes: picked });
   }
   requireThat(selected.length && !pending.size && keys.length === new Set(keys).size,
     409, '请在当前机会中选择要投入的方案和具体改动。');

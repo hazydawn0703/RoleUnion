@@ -22,7 +22,7 @@ function goalForm(project, action, goal) {
     const metric = s.type === 'metric';
     const item = el('fieldset', { className: 'standard', 'data-type': s.type },
       el('legend', {}, metric ? '量化指标' : '定性验证'),
-      field(metric ? '指标与统计口径' : '验证场景', input('name', s.name, { maxLength: 240 })),
+      field(metric ? '指标与统计口径' : '验证场景', textarea('name', s.name, { rows: 1, maxLength: 240 })),
       metric ? grid(field('基准值（选填）', number('baseline', s.baseline, false)),
         field('达标条件', choice('operator', [['>=', '至少'], ['<=', '至多']], s.operator)),
         field('目标值', number('target', s.target)), field('单位', input('unit', s.unit, { placeholder: '%、分钟、次' })))
@@ -42,7 +42,7 @@ function goalForm(project, action, goal) {
     if (!standards.length) throw new Error('请至少添加一条成功标准。');
     return action('save-goal', { goalId: goal?.id, title: data.get('title'), deadline: data.get('deadline'), days: Number(data.get('days')),
       standards, revision: project.revision });
-  }, grid(field('希望改善的结果', input('title', version?.title, { placeholder: '让新客户独立完成首次配置', maxLength: 240 })),
+  }, grid(field('希望改善的结果', textarea('title', version?.title, { rows: 1, placeholder: '让新客户独立完成首次配置', maxLength: 240 })),
     field('复盘周期（天）', input('days', version?.days ?? 30, { type: 'number', min: 1, max: 365 })),
     field('观察截止日（UTC）', input('deadline', version?.deadline, { type: 'date' }))),
   goal && muted('保存后按新标准重新验证，原版本的证据与复盘保留。'), list,
@@ -59,7 +59,7 @@ function evidenceForm(s, run) {
   }, metric ? grid(field('实际值 · ' + s.unit, number('value')), field('统计开始', input('start', '', { type: 'date' })),
     field('统计结束', input('end', '', { type: 'date' })))
     : [field('实际观察', textarea('observation')), field('是否符合', choice('met', [['no', '未满足'], ['yes', '已满足']]))],
-  field('证据来源', input('source', '', { placeholder: '报表链接、访谈记录或核验说明' }))));
+  field('证据来源', textarea('source', '', { rows: 1, placeholder: '报表链接、访谈记录或核验说明' }))));
 }
 
 function standardRow(s, evidence, run) {
@@ -109,7 +109,7 @@ function goalCard(project, goal, action, navigate) {
   running && details('目标复盘', button('生成 AI 复盘建议', () => run('assess-goal')),
     project.permissions.includes('member.manage') && submit('确认复盘决定', data => run('review-goal', Object.fromEntries(data)),
       field('负责人决定', choice('decision', ['继续投入', '调整方向', '确认完成', '终止目标'].map(v => [v, v]))),
-      field('判断依据', textarea('reason', '', { rows: 2 })), field('下一步', input('next')))),
+      field('判断依据', textarea('reason', '', { rows: 2 })), field('下一步', textarea('next', '', { rows: 1 })))),
   goal.analysis && identity(goal.analysis.revision === project.revision ? 'AI 复盘建议' : '上次建议 · 项目已有更新', goal.analysis.text),
   goal.reviews.length > 0 && details('复盘历史', goal.reviews.slice().reverse().map(r => {
     const v = goal.versions.find(item => item.id === r.versionId);
@@ -151,9 +151,9 @@ function proposalControls(o, opportunities, run) {
 
 export function prepareDraft(action, items, options = {}) {
   if (!items.length || !items.every(canPrepare) || (options.combine && items.length < 2)) return null;
-  const label = options.adjust ? '按所选改动重新生成并评审' : '生成并评审 PRD';
+  const label = options.adjust ? '按调整后的范围生成并评审' : '生成并评审 PRD';
   const form = submit(label, async data => {
-      const submit = form.querySelector('button');
+      const submit = form.querySelector('button[type=submit]');
       submit.textContent = '正在核对证据、生成并评审 PRD…';
       try { await action('prepare-draft', draftInput(data), 'prds'); }
       finally { submit.textContent = label; }
@@ -206,14 +206,14 @@ export function opportunityBoard(project, action, navigate, needCard, implementa
           field('归入机会',el('select',{name:'destination'},
             members.length > 1 && el('option',{value:''},'拆为新机会'),
             targets.map(t => el('option',{value:t.id},t.title)))),
-          field('原因',input('reason')))))),
+          field('原因',textarea('reason','',{rows:1})))))),
       !archived && advice && identity('AI 建议 · ' + advice.priority, [advice.recommendation,advice.counterEvidence,advice.next].join('\n')),
       proposalControls(o, current, run),
       canManage && details('调整机会状态',submit('保存状态', data => run('decide', Object.fromEntries(data)),
         muted(archived ? '选择「评估」可恢复此机会。' : '选择「评估」可重新启动评估。选择「手动暂缓」会暂停自动复评。'),
-        field('机会名称',input('title',o.title,{maxLength:500})),
+        field('机会名称',textarea('title',o.title,{rows:1,maxLength:500})),
         field('状态',choice('stage',['评估','观察','暂缓','归档','已解决'].map(s=>[s,s==='暂缓'?'手动暂缓':s]),o.stage)),
-        field('决策依据',textarea('reason','',{rows:2})),field('下一步或复评条件',input('revisit')))),
+        field('决策依据',textarea('reason','',{rows:2})),field('下一步或复评条件',textarea('revisit','',{rows:1})))),
       details('决策记录 · ' + o.history.length,[...o.history].reverse().map(e =>
         identity(date(e.at) + ' · ' + e.type + ' ' + (e.stage || ''),[e.by,e.reason,e.revisit,e.recommendation,solutionSummary(e.solutions),e.source].filter(Boolean).join(' · ')))),
       !archived && details('分析与上线验证',needCard(members[0],true)),
@@ -264,6 +264,6 @@ export function linkControls(project, need, action) {
     field('主目标', choice('primary', [['none', '未指定'], ...options], link?.primary)),
     options.length > 0 && row(options.map(([key, label]) => el('label', { className: 'goal-check' },
       el('input', { type: 'checkbox', name: 'related', value: key, checked: link?.related.includes(key) }), '关联 · ' + label))),
-    field('理由', input('reason')))),
+    field('理由', textarea('reason', '', { rows: 1 })))),
   ];
 }

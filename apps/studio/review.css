@@ -55,8 +55,7 @@
   width: 1rem; height: 1rem; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent);
 }
 .decision-card .review-scope textarea {
-  display: block; width: 100%; min-height: 4.5rem; resize: none; margin-top: .45rem;
-  field-sizing: content; max-height: 45vh;
+  display: block; width: 100%; min-height: 4.5rem; margin-top: .45rem;
 }
 .decision-card .review-scope small { display: block; color: var(--muted); margin-top: .35rem; }
 .review-scope [data-decision-id]:not(:has(:checked)) > :is(textarea,small) { display: none; }
@@ -85,14 +84,13 @@
 .review-check > ol > li + li { border-top: 1px solid var(--line); }
 .decision-card [data-decisions][hidden] { display: none; }
 .decision-card .decision-reason { display: grid; gap: .75rem; }
-.decision-card .decision-reason textarea { display: block; width: 100%; resize: none; overflow-y: auto; }
+.decision-card .decision-reason textarea { display: block; width: 100%; }
 .decision-card .decision-reason .actions { justify-content: flex-end; }
 .decision-card .agent-offer {
   display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .85rem; margin-inline: 1rem;
-  padding: .85rem 0; border-bottom: 1px solid var(--line);
+  padding: .85rem 0; border-top: 1px solid var(--line);
 }
-.agent-offer [role=status] { flex: 1 1 12rem; color: var(--muted); font-size: .82rem; }
-.decision-card .agent-offer button[hidden] { display: none; }
+.agent-offer [role=status] { flex: 1 1 12rem; color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
 .decision-card[aria-busy=true] :is(input,textarea)[readonly] {
   background: color-mix(in srgb, var(--muted) 8%, transparent);
   cursor: progress;
@@ -124,22 +122,7 @@
   .review-progress > span, .decision-card [data-accept][aria-busy="true"]::before { animation: none; }
 }
 .issue-copy:last-child { grid-column: 2 / -1; }
-.decision-card .advice-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: .7rem; }
-.decision-card .advice-actions [hidden], .decision-card .human-choice [hidden] { display: none; }
-.decision-card .agent-advice button {
-  font-size: .82rem; padding: .35rem .65rem; min-height: 2rem; width: fit-content;
-}
-.decision-card button[data-pick] {
-  color: var(--accent); background: transparent; font-weight: 600;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
-}
-.decision-card button[data-pick]:enabled:hover { border-color: var(--accent); }
-.decision-card :is(button[data-pick][aria-pressed=true], button[data-apply-advice]:disabled:not(.primary)) {
-  opacity: 1; color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border-color: transparent; cursor: default;
-}
-.decision-card [data-unpick] { background: transparent; border: none; color: var(--muted); font-weight: 500; }
-.decision-card [data-unpick]:hover { text-decoration: underline; }
+.decision-card .human-choice [hidden] { display: none; }
 .decision-card .agent-advice p { display: block; margin: .4rem 0; max-width: 44em; line-height: 1.75; font-size: .88rem; }
 .agent-advice strong { color: var(--accent); margin-inline-end: .55em; font-size: .82rem; }
 .decision-card .agent-advice .human-choice {
@@ -158,18 +141,119 @@
   accent-color: var(--accent); flex: none; margin: .2em 0 0; padding: 0;
   width: 1rem; height: 1rem; min-height: 0; cursor: pointer;
 }
-.decision-card .human-choice:disabled :is(label, input, textarea) { cursor: not-allowed; }
-.decision-card .human-choice:disabled label:not(:has(:checked)) { color: var(--muted); }
-.decision-card .human-choice:enabled label:is(:hover, :focus-within), .decision-card .human-choice label:has(:checked) { border-color: var(--accent); }
+.decision-card .human-choice label:is(:hover, :focus-within, :has(:checked)) { border-color: var(--accent); }
 .decision-card .human-choice label:has(:checked) { background: color-mix(in srgb, var(--accent) 6%, transparent); }
-.decision-card .human-choice textarea { width: 100%; resize: none; font-weight: 400; min-height: 4.5rem; }
+.decision-card .human-choice textarea { width: 100%; font-weight: 400; min-height: 4.5rem; }
 .choice-error { color: var(--review-warn); font-size: .84rem; }
 .choice-error:empty { display: none; }
 .decision-card .previous-text { margin: .5rem 0 .8rem; padding: .55rem .75rem; background: color-mix(in srgb, var(--accent) 5%, transparent); border: none; border-radius: .55rem; }
 .decision-card .previous-text > summary { color: var(--muted); font-size: .83rem; font-weight: 500; margin: 0; cursor: pointer; }
 .decision-card .previous-text[open] > summary { margin-bottom: .5rem; }
-.decision-card .decision-editor textarea:not([name="title"]) { min-height: 7rem; max-height: 55vh; field-sizing: content; }
+.decision-card .decision-editor textarea:not([rows="1"]) { min-height: 7rem; }
 .decision-card :is(.decision-editor,.team-review,.prd-main,.decision-brief) > details[open] > summary { color: var(--accent); margin-bottom: .8rem; }
+.decision-editor [data-prd-reading] { display: flow-root; }
+.decision-editor [data-edit-prd] { float: right; margin: 0 0 .6rem 1rem; color: var(--accent); }
+.decision-editor [data-prd-reading] dl { margin: 0; }
+.decision-editor [data-prd-reading] dt { color: var(--accent); font-size: .9rem; font-weight: 650; }
+.decision-editor [data-prd-reading] dd { margin: .5rem 0 1rem; }
+.decision-editor > details:has([data-edited]) > summary::after {
+  content: " · 未保存"; color: var(--review-warn); font-size: .82rem;
+}
+.decision-card .scope-hint { margin: 0; color: var(--muted); font-size: .85rem; line-height: 1.65; }
+.decision-card fieldset.scope-editor {
+  margin: 0; padding: 0; border: 0; min-width: 0;
+  --scope-tint: color-mix(in srgb, var(--accent) 5%, transparent);
+  --scope-line: color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+.scope-editor legend { margin-top: .75rem; padding: 0; font-size: .94rem; font-weight: 650; line-height: 1.6; }
+.scope-editor > small { display: block; margin-top: .5rem; color: var(--review-warn); }
+.scope-editor:has(:checked) > small { display: none; }
+.decision-card details.scope-plan {
+  container: plan / inline-size;
+  min-width: 0; margin: .65rem 0 0; padding: 0;
+  border: 1px solid var(--line); border-radius: .9rem; background: var(--white, var(--surface));
+}
+.decision-card .scope-plan:has(:checked) { border-color: var(--scope-line); }
+.decision-card .scope-plan > summary {
+  display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: .8rem;
+  color: inherit; font-size: .94rem; font-weight: 650; line-height: 1.55; cursor: pointer;
+  padding: .9rem 1.05rem; margin: 0; border-radius: inherit; list-style: none;
+}
+.scope-plan > summary::-webkit-details-marker { display: none; }
+.scope-plan > summary::after {
+  content: ""; width: .45rem; height: .45rem; color: var(--muted);
+  border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg);
+}
+.scope-plan[open] > summary::after { transform: translateY(-.12rem) rotate(45deg); }
+.scope-plan > summary b {
+  display: inline-block; margin-inline-end: .55rem; padding: .1rem .45rem; vertical-align: .08rem;
+  background: var(--accent); color: var(--white, #fff); font-size: .77rem; border-radius: .38rem;
+}
+.decision-card .scope-plan[open] > summary { border-radius: .85rem .85rem 0 0; }
+.scope-plan:has(:checked) > summary, .scope-plan > summary:hover { background: var(--scope-tint); }
+.scope-plan [data-selected-count] {
+  color: var(--muted); white-space: nowrap; font-size: .8rem; font-weight: 550; font-variant-numeric: tabular-nums;
+}
+.scope-plan:has(:checked) [data-selected-count] { color: var(--accent); }
+.scope-plan:has(textarea[data-edited]) [data-selected-count]::after { content: " · 已改写"; }
+.decision-card .scope-context {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; padding: .2rem 1.05rem 1rem;
+  border-bottom: 1px solid var(--line); color: var(--muted);
+}
+.scope-plan:has(:checked) .scope-context { background: var(--scope-tint); }
+.decision-card .scope-context p { font-size: .84rem; margin: 0; line-height: 1.65; }
+.scope-context p + p { border-left: 1px solid var(--line); padding-left: 1.25rem; }
+.scope-context strong { display: block; margin-bottom: .2rem; color: var(--ink, #20233a); }
+.scope-changes { padding: .35rem; }
+.decision-card .scope-change {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .45rem .75rem;
+  padding: .65rem .7rem; align-items: start; border-radius: .6rem;
+}
+.decision-card .scope-change:is(:hover,:focus-within,:has(.scope-rewrite:not([hidden]))) { background: var(--scope-tint); }
+.decision-card .scope-change label {
+  display: flex; align-items: flex-start; gap: .65rem; margin: 0; padding: .2rem 0;
+  font-size: .92rem; line-height: 1.7; font-weight: 450; cursor: pointer; white-space: pre-wrap;
+}
+.decision-card .scope-change input[type=checkbox] {
+  flex: none; margin: .25rem 0 0; width: 1.05rem; height: 1.05rem; min-height: 0; padding: 0;
+  cursor: pointer; accent-color: var(--accent);
+}
+.scope-tools { display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; }
+.decision-card .scope-change button {
+  min-height: 2rem; padding: .25rem .6rem; font-size: .82rem; white-space: nowrap;
+  font-weight: 550; color: var(--accent); border-color: var(--scope-line);
+}
+.decision-card .scope-change :is([data-restore-change],[data-undo-change]) {
+  color: var(--muted); border-color: transparent; background: transparent;
+}
+.decision-card .scope-change button:hover { color: var(--accent); border-color: var(--accent); }
+.decision-card .scope-change [data-finish-change] { background: var(--accent); color: var(--white, #fff); }
+.scope-change:not(:has(:checked)), .scope-change:has(.scope-rewrite:not([hidden])) label { color: var(--muted); }
+.scope-change:not(:has(:checked)) > :is(.scope-tools,.scope-rewrite),
+.scope-change:has(.scope-rewrite:not([hidden])) > .scope-tools { display: none; }
+.scope-change:has(.scope-rewrite:not([hidden])) label { grid-column: 1/-1; }
+.scope-change:has(.scope-rewrite:not([hidden])) label span::before { content: "原文 · "; font-weight: 600; }
+.scope-change:has(textarea[data-edited]):has(.scope-rewrite[hidden]) label span::before {
+  content: "已改写"; font-size: .8rem; color: var(--accent); font-weight: 600; margin-right: .5rem;
+}
+.scope-rewrite { grid-column: 1/-1; padding-left: 1.7rem; }
+.decision-card .scope-change .scope-rewrite textarea {
+  display: block; width: 100%; min-height: 4.75rem; font-size: .92rem; line-height: 1.65;
+}
+.scope-rewrite .scope-tools { margin-top: .6rem; justify-content: flex-end; }
+.scope-tools small { margin-right: auto; color: var(--muted); font-size: .77rem; font-variant-numeric: tabular-nums; }
+.decision-editor form:has(.scope-editor) > button[type=submit] { justify-self: end; }
+@container plan (max-width: 34rem) {
+  .decision-card .scope-plan > summary { grid-template-columns: 1fr auto; gap: .4rem; padding: .8rem; }
+  .scope-plan > summary::after { grid-area: 1/2; }
+  .decision-card .scope-context { grid-template-columns: 1fr; gap: .5rem; padding: .1rem .8rem .85rem; }
+  .scope-context p + p { border: 0; padding: 0; }
+  .scope-context strong { display: inline; margin-right: .5rem; }
+  .decision-card .scope-change { padding: .5rem; gap: .35rem; }
+  .scope-change:has([data-restore-change]:not([hidden])) .scope-tools { grid-column: 1/-1; justify-content: flex-end; }
+  .scope-change:has([data-restore-change]:not([hidden])) label { grid-column: 1/-1; }
+  .scope-rewrite { padding-left: 0; }
+}
 .issue-index {
   display: grid; place-items: center; color: var(--review-warn); background: var(--review-light);
   font-weight: 650; font-size: .8rem; font-variant-numeric: tabular-nums;
@@ -207,6 +291,7 @@
   .review-totals :is(span,b) { flex: 1 0 calc(50% - .5rem); }
   .decision-card .review-scope details > ul { padding: .65rem; }
   .decision-card .agent-offer { margin-inline: .75rem; }
+  .decision-card .agent-offer button { width: 100%; }
   .review-check > ol { padding-inline: .75rem; }
   .review-check > ol > li { grid-template-columns: auto minmax(0,1fr); gap: .45rem; }
   .review-check button[data-review-jump] { grid-column: 2; }

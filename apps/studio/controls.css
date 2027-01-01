@@ -1,0 +1,36 @@
+/* Content sizing also follows prefilled values, resets and line wrapping. */
+textarea {
+  field-sizing: content;
+  resize: none;
+  min-width: 0;
+  min-height: calc(2lh + 1.25rem);
+  overflow-wrap: anywhere;
+}
+textarea:where([rows="1"]) { min-height: calc(1lh + 1.25rem); }
+
+@media (forced-colors: none) {
+  ::-webkit-scrollbar { width: 14px; height: 14px; }
+  ::-webkit-scrollbar-button { display: none; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 1rem;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-track {
+    background-color: rgb(145 172 232 / 15%);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 52%), inset 0 1px 3px rgb(53 73 150 / 7%);
+  }
+  ::-webkit-scrollbar-thumb {
+    min-width: 32px;
+    min-height: 32px;
+    background-color: rgb(65 91 190 / 72%);
+    background-image: linear-gradient(115deg, #ffffff50, #ffffff09 44%, #594fde30);
+    box-shadow: inset 0 0 0 1px #ffffff80, inset 1px 1px 1px #ffffff66, inset -1px -1px 2px #263c972e;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: rgb(54 82 201 / 81%); }
+  ::-webkit-scrollbar-thumb:active { background-color: rgb(32 63 187 / 92%); }
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-color: #4a61c6b8 #91ace826; scrollbar-width: thin; }
+  }
+}

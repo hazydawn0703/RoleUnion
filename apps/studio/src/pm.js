@@ -1,6 +1,6 @@
 import { feedbackControls, feedbackFilters, feedbackInput, filterView, quickViews } from './feedbackControls.js';
 import { copy, home, mcpConnection, projectDialog, signIn, workspaceView } from './workspace.js';
-import { decisionBrief, readingText, reviewChecklist, reviewState, solutionSummary } from './solutionFields.js';
+import { decisionBrief, prdReading, readingText, reviewChecklist, reviewState, solutionSummary } from './solutionFields.js';
 import { decisionChanges, decisionPanel, handleReviewClick, productResults, trackDecisionEdit, withPrdAcceptance, withPrdReview } from './prdActions.js';
 import { api, badge, block, button, currentPath, date, details, el, field, icon, iconLabel, identity, input, muted, row, show, studioPath, submit, textarea } from './ui.js';
 
@@ -25,7 +25,7 @@ function sourceEditor(sources, connected) {
     function fields() {
       inputs.replaceChildren(...(type.value === 'repository'
         ? [field('仓库内文件路径', input('path', source.path || '', { placeholder: 'docs/roadmap.md' }))]
-        : [field('规划名称', input('title', source.title || '')),
+        : [field('规划名称', textarea('title', source.title || '', { rows: 1 })),
           field('规划正文', textarea('plan', source.text || '', { maxLength: 24_000 }))]));
     }
     type.addEventListener('change', fields);
@@ -364,7 +364,7 @@ async function openProject(path, session) {
             ...Object.entries({ rare: '偶发或一次性', monthly: '每月', weekly: '每周', daily: '每天', continuous: '每天多次或持续发生' }).map(([value,label]) => el('option', { value }, label))))),
         field('影响范围 · 用户原话', textarea('impactQuote', '', { maxLength: 500, rows: 2 })),
         field('发生频率 · 用户原话', textarea('frequencyQuote', '', { maxLength: 500, rows: 2 })),
-        field('确认来源（如访谈时间、反馈链接）', input('source', '', { maxLength: 240 })),
+        field('确认来源（如访谈时间、反馈链接）', textarea('source', '', { rows: 1, maxLength: 240 })),
         field('以上信息已向用户确认', input('confirmed', 'on', { type: 'checkbox' })))));
     if (!planning && (need.flow.stage || ['guidance','uncertain'].includes(need.flow.kind))) {
       const repair=need.flow.repairId;
@@ -376,7 +376,7 @@ async function openProject(path, session) {
         need.codeCheck && identity('代码核实 · '+need.codeCheck.sha.slice(0,8),need.codeCheck.behaviors.join(' · ')||'暂无充分证据，请人工核实。'),
         repair && button('打开修复单',()=>navigate('defects',repair)),
         !repair && need.flow.open && details('关闭反馈',submit('确认关闭',data=>action('feedback-classify',
-          {item:need.id,kind:need.flow.kind,reason:data.get('reason'),close:true}),field('处理结果或关闭原因',input('reason','',{maxLength:1000})))));
+          {item:need.id,kind:need.flow.kind,reason:data.get('reason'),close:true}),field('处理结果或关闭原因',textarea('reason','',{rows:1,maxLength:1000})))));
     }
     const decision = need.decisions.at(-1);
     const active = decision?.planId === project.planId ? decision : null;
@@ -399,7 +399,7 @@ async function openProject(path, session) {
         ...Object.fromEntries(data), needId: need.id, opportunityId: need.opportunityId, revision: project.revision,
       }), field('实现状态', el('select', { name: 'status' }, implementationStatuses.map(status =>
         el('option', { value: status, selected: status === need.implementationStatus }, status)))),
-      field('变更说明', input('reason', '', { maxLength: 240 })),
+      field('变更说明', textarea('reason', '', { rows: 1, maxLength: 240 })),
       field('发布或部署验证链接（已上线必填）', input('release', need.implementation?.release || '', { required: false, type: 'url' })))),
       need.implementationHistory?.length > 0 && details('实现状态历史', need.implementationHistory.map(item =>
         identity(item.status + ' · ' + date(item.at), item.reason + (item.release ? '\n' + item.release : '')))),
@@ -487,7 +487,9 @@ async function openProject(path, session) {
   }
 
   function decisionEditor(draft, version, state) {
-    if (state.blocking.length) return muted('请先答复团队的阻塞问题，再修订正文或调整方案。');
+    const reading = el('div', { innerHTML: prdReading(version.sections, sections, !state.blocking.length) });
+    if (state.blocking.length) return [!state.stale && details('查看 PRD 正文', reading),
+      muted('请先答复团队的阻塞问题，再修订正文或调整方案。')];
     const scopes = version.context.opportunities;
     const opportunities = scopes.map(scope => project.opportunities.find(o => o.id === scope.id)).filter(o => o?.pending.length);
     const prepare = prepareDraft((...args) => withPrdReview(prepare.querySelector('button[type=submit]'),
@@ -496,12 +498,14 @@ async function openProject(path, session) {
     const save = data => withPrdReview(revise.querySelector('button[type=submit]'), () => action('edit-draft', {
       draftId: draft.id, versionId: version.id, sections: Object.fromEntries(data), ...decisionChanges(revise),
     }));
-    const revise = details('修订 PRD 正文', submit('保存新版本并重新评审', save, Object.entries(sections).map(([key, label]) =>
+    const form = submit('保存新版本并重新评审', save, Object.entries(sections).map(([key, label]) =>
       field(key === 'acceptance' ? '验收条件（来自原始反馈，只读）' : label, textarea(key, version.sections[key], {
         rows: key === 'title' ? 1 : 4,
         defaultValue: version.sections[key], required: key !== 'openQuestions', readOnly: key === 'acceptance',
         maxLength: key === 'acceptance' ? undefined : key === 'title' ? 500 : 5000,
-      })))));
+      }))), el('button', { type: 'button', 'data-cancel-prd': true }, '取消修订'));
+    form.hidden = true;
+    const revise = details('查看 PRD 正文', reading, form);
     revise.dataset.reviewTarget = 'revise';
     return el('div', { className: 'decision-editor' }, revise, prepare);
   }
