@@ -62,18 +62,25 @@ function traceLink(key) {
   return el('button',{type:'button','data-trace':key},'查看完整记录');
 }
 
-function repositoryPanel(project, action, installUrl) {
-  if (!project.repo) return mcpConnection(installUrl, project);
+function governancePanel(project, action, installUrl, editProject) {
+  const info = block(el('div', { className: 'card-heading' }, el('h2', {}, '项目基本信息'),
+    button(iconLabel('square-pen', '编辑项目信息'), editProject)),
+  el('div', { className: 'form-grid' }, identity('项目名称', project.name),
+    identity('规划来源', project.sources.map(source => el('div', {}, source.path || source.title)))));
+  if (!project.repo) return [info, mcpConnection(installUrl, project)];
   const pull = project.takeover?.pull;
-  return [block(el('h2', {}, '代码仓库'), identity(project.repo.name, project.branch + ' · ' + project.sha),
-    disconnectControl(project, body => action('disconnect-repository', body))),
-    block(el('h2', {}, '规格治理'), badge(pull?.state === 'merged' ? '完整治理' : '需求治理'),
+  return [info, el('div', { className: 'governance-grid' },
+    block(el('h2', {}, '代码仓库'), identity('GitHub 仓库', project.repo.name),
+      identity('分支', project.branch), identity('提交', el('code', {}, project.sha)),
+      disconnectControl(project, body => action('disconnect-repository', body))),
+    block(el('div', { className: 'card-heading' }, el('h2', {}, '规格治理'),
+      badge(pull?.state === 'merged' ? '完整治理' : '需求治理')),
       pull && row(muted('接管 · ' + pullState[pull.state]), pullLink(pull)),
       pull?.state === 'merged' && el('a', {
         href: 'https://github.com/' + project.repo.name + '/tree/' + encodeURIComponent(project.takeover.base) + '/RoleUnion/specs',
         target: '_blank', rel: 'noreferrer',
       }, '查看现行规格'),
-      pull && project.permissions.includes('project.deliver') && button('刷新交付进度', () => action('refresh-delivery', {})))];
+      pull && project.permissions.includes('project.deliver') && button('刷新交付进度', () => action('refresh-delivery', {}))))];
 }
 
 const pullState = { open: '评审中', merged: '已合并', closed: '已关闭' };
@@ -559,6 +566,27 @@ async function openProject(path, session) {
     return reviewState(version.review, draft.questions, version.stale).label;
   }
 
+  function releasePanel(draft, version) {
+    const releases = draft.releases || [];
+    const link = input('url', '', { type: 'url', pattern: 'https://.+', placeholder: 'https://…', maxLength: 1500 });
+    const form = submit('确认已上线并发起回访', async data => {
+      link.readOnly = true;
+      try {
+        await action('record-release', { draftId: draft.id, versionId: version.id, url: data.get('url').trim() });
+      } finally {
+        link.readOnly = false;
+      }
+    }, field('发布验证链接（HTTPS）', link));
+    form.className = 'release-form';
+    const confirm = form.querySelector('button');
+    confirm.disabled = true;
+    link.addEventListener('input', () => { confirm.disabled = !link.validity.valid; });
+    return block(el('h2', {}, '上线与回访 · ' + releases.length + ' 次上线'),
+      muted('请先核实生产环境已上线。登记后向原反馈人发起回访，不执行部署。'), form,
+      releases.length > 0 && details('上线记录', releases.map(r => el('div', {},
+        el('a', { href: r.url, target: '_blank', rel: 'noreferrer' }, date(r.at) + ' · ' + r.requests.length + ' 条回访')))));
+  }
+
   function drafts(items) {
     if (!items.length) return block(el('h2', {}, '暂无 PRD'),
       muted(inProgress() ? '正在核对反馈、生成方案并评审 PRD…' : '符合规划的需求归集后会自动生成方案与 PRD。'),
@@ -599,6 +627,8 @@ async function openProject(path, session) {
     const product = pending && !draft.repair && !draft.supersededBy;
     const updating = product && updatingDraft(version);
     const state = product && !updating ? reviewState(version.review, draft.questions, version.stale) : null;
+    const accepted = decision?.verdict === 'accepted';
+    const compact = accepted && !draft.repair;
     const recordKey = 'prd:' + draft.id + ':' + version.id;
     const links = draft.repair ? [] : version.context.opportunities.filter(scope => project.opportunities.some(o => o.id === scope.id))
       .map(scope => button('查看机会 · ' + scope.title, () => navigate('planning', scope.id)));
@@ -606,11 +636,11 @@ async function openProject(path, session) {
       el('div', { className: 'card-heading' }, el('h2', {}, version.sections.title),
         badge(state ? el('span', { 'data-review-label': true }, state.label) : draftStatus(draft, version),
           decision?.verdict || (state?.ready ? 'accepted' : 'review'))),
-      row(decision?.verdict === 'accepted' && !draft.repair && (draft.allocation
+      row(compact && (draft.allocation
         ? el('strong', {}, '需求编号 ' + draft.allocation.code)
         : project.permissions.includes('member.manage') && version === latest
           && button('补领需求编号', () => action('number-prd', { draftId: draft.id, versionId: version.id }))),
-      traceLink(recordKey), muted(new Set(version.context.parts.map(p => p.needId)).size + ' 条原始反馈'), links),
+      traceLink(recordKey), muted(new Set(version.context.parts.map(p => p.needId)).size + ' 条原始反馈'), !compact && links),
     ];
     const explanation = decision && identity('决策说明', decision.reason);
     let content;
@@ -625,6 +655,15 @@ async function openProject(path, session) {
         version.rationale && identity('投入理由', reading(version.rationale)), brief, provenance));
       content = [explanation, (!state || state.stale || state.boundary === 'invalid') && article.cloneNode(true), record];
     }
+    const questions = !state && version === latest && discussion(draft.id, version.id, draft.questions, !decision && !draft.supersededBy);
+    const handoff = [
+      delivery && el('a', { href: delivery.url, target: '_blank', rel: 'noreferrer' }, '工程变更 PR #' + delivery.number),
+      !delivery && project.permissions.includes('project.deliver') && accepted && project.takeover?.pull.state === 'merged'
+        && button('复制工程变更指令', () => navigator.clipboard.writeText(
+          '通过 RoleUnion MCP 为项目 ' + project.id + ' 的 PRD ' + draft.id + ' 版本 ' + version.id + ' 起草工程变更。')),
+      accepted && !version.blocked && button(iconLabel('download', '导出 Markdown'),
+        () => exportVersion(project, version, draft.allocation?.code), 'primary'),
+    ];
     return [
       block(el('div', { className: 'form-grid' }, field(label, picker), field('版本', versions))),
       state ? el('section', {
@@ -639,19 +678,11 @@ async function openProject(path, session) {
         }) }),
       state.boundary !== 'invalid' && decisionEditor(draft, version, state), teamDiscussion(draft, version, state), content,
       !state.stale && decisionControls(draft, version, state))
-      : block(header, updating && el('p', { role: 'status' }, '正在核对最新反馈，完成后会自动更新此页。'), content,
-        delivery && el('a', { href: delivery.url, target: '_blank', rel: 'noreferrer' }, '工程变更 PR #' + delivery.number),
-        !delivery && project.permissions.includes('project.deliver') && decision?.verdict === 'accepted' && project.takeover?.pull.state === 'merged'
-          && button('复制工程变更指令', () => navigator.clipboard.writeText(
-            '通过 RoleUnion MCP 为项目 ' + project.id + ' 的 PRD ' + draft.id + ' 版本 ' + version.id + ' 起草工程变更。')),
-        version.blocked && el('div', { className: 'blocking-banner' }, '此版本缺少完整的影响范围或发生频率，已拦截评审与导出。补齐需求后，请重新生成 PRD。'),
-        decision?.verdict === 'accepted' && !version.blocked && button(iconLabel('download', '导出 Markdown'),
-          () => exportVersion(project, version, draft.allocation?.code), 'primary')),
-      !state && version === latest && discussion(draft.id, version.id, draft.questions, !decision && !draft.supersededBy),
-      decision?.verdict === 'accepted' && !version.blocked && block(el('h2', {}, '上线与回访'),
-        draft.releases?.map(r => el('a', { href: r.url, target: '_blank', rel: 'noreferrer' }, date(r.at) + ' · ' + r.requests.length + ' 条回访')),
-        submit('登记发布并发起回访', data => action('record-release', { draftId: draft.id, versionId: version.id, url: data.get('url') }),
-          field('发布验证链接', input('url', '', { type: 'url', placeholder: 'https://…', maxLength: 1500 })))),
+      : block(header, updating && el('p', { role: 'status' }, '正在核对最新反馈，完成后会自动更新此页。'),
+        compact ? details('PRD 正文与交付', content, questions, row(links, handoff)) : [content, handoff],
+        version.blocked && el('div', { className: 'blocking-banner' }, '此版本缺少完整的影响范围或发生频率，已拦截评审与导出。补齐需求后，请重新生成 PRD。')),
+      !compact && questions,
+      accepted && !version.blocked && releasePanel(draft, version),
       pending && draft.repair && repairControls(draft, version),
       pending && draft.supersededBy && button('查看合并后的 PRD', () => navigate('prds', draft.supersededBy)),
     ];
@@ -692,13 +723,8 @@ async function openProject(path, session) {
     refresh.setAttribute('aria-label', '刷新项目');
     refresh.title = '刷新项目';
     const invite = write && new URL(studioPath + '/submit/' + project.id + '/' + project.invite, location.origin).href;
-    const edit = write && button([icon('square-pen'), el('span', {}, '编辑项目信息')], editProject, 'edit-project');
-    if (edit) {
-      edit.title = '编辑项目信息';
-      edit.setAttribute('aria-label', edit.title);
-    }
     return el('header', { className: 'project-bar' }, el('nav', { className: 'tabs', 'aria-label': '项目栏目' }, links),
-      row(edit, write && button('复制 Studio 链接', () => copy(invite, '已复制 Studio 链接。')),
+      row(write && button('复制 Studio 链接', () => copy(invite, '已复制 Studio 链接。')),
         write && el('a', { className: 'button primary', href: invite, target: '_blank', rel: 'noreferrer' }, '打开 Studio'), refresh));
   }
 
@@ -757,7 +783,7 @@ async function openProject(path, session) {
       content = inbox();
     } else if (tab === 'prds') content = drafts(project.drafts.filter(d => !d.repair));
     else if (tab === 'defects') content = defects();
-    else content = repositoryPanel(project, action, session.installUrl);
+    else content = governancePanel(project, action, session.installUrl, editProject);
     const panel = el('div', { className: 'panels', oninput: event => {
       if (!event.target.closest('.decision-card, .inbox-filters')) event.currentTarget.dataset.edited = '';
     } }, write && blocked > 0 && tab === 'feedback' && !focusId && el('div', { className: 'blocking-banner' },
