@@ -147,7 +147,16 @@ body:has(dialog[open]) { overflow: hidden; }
 .count { font-size: 12px; line-height: 22px; min-width: 22px; text-align: center; border-radius: 1em; background: var(--accent); color: white; }
 .project-bar .actions { margin-left: auto; }
 .project-bar .actions > button:last-child { width: 39px; padding: 0; font-size: 18px; }
-.edit-project .ui-icon { display: none; }
+.governance-grid {
+  display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+}
+.governance-grid .kv { grid-template-columns: 6em minmax(0, 1fr); align-items: baseline; }
+.governance-grid code { color: var(--muted); font-size: .88rem; user-select: all; }
+.governance-grid .panel > details { padding-bottom: 0; }
+.governance-grid .panel > details > summary { color: var(--error); }
+.release-form { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
+.release-form label { flex: 1 1 18rem; }
+.release-form button { min-height: 42px; }
 .panels :focus { scroll-margin-top: 10rem; }
 .inbox-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .inbox-filters .search-box { flex: 1 1 14rem; max-width: none; }
@@ -224,7 +233,8 @@ body:has(dialog[open]) { overflow: hidden; }
 #decision-hint { color: #8c500b; font-size: 14px; }
 .decision-actions h4 { margin: 0; }
 .decision-actions small { color: var(--muted); }
-.decision-actions [data-accept]:disabled:not([aria-busy]) { cursor: not-allowed; background: #edf0fa; border-color: #dde4e8; color: #566470; opacity: 1; }
+.decision-actions [data-accept]:disabled:not([aria-busy]),
+.release-form button:disabled:not([aria-busy]) { cursor: not-allowed; background: #edf0fa; border-color: #dde4e8; color: #566470; opacity: 1; }
 
 .trace-count { margin-inline-start:.4em; padding:.1em .5em; border-radius:1em; background:#fff3df; color:#894500; }
 button[data-trace] { font-size:13px; color:var(--accent); width:fit-content; }
@@ -313,8 +323,7 @@ dialog.trace-dialog { position:fixed; inset:0 0 0 auto; margin:0; padding:0; wid
   .page-heading .actions { gap: 6px; }
   .page-heading .actions > * { font-size: 13px; padding: 8px; min-height: 40px; }
   .project-bar .actions { justify-content: space-between; width: 100%; }
-  .edit-project span { display: none; }
-  .edit-project .ui-icon { display: inline-block; font-size: 17px; }
+  .release-form button { width: 100%; }
 }
 @media (max-width: 420px) {
   .rail nav :is(a, button) { padding-inline: 5px; gap: 5px; }
