@@ -17,6 +17,7 @@ import { HttpError } from '../apps/server/src/http.js';
 import { investigate } from '../apps/server/src/interview.js';
 import { createAnalysis } from '../apps/server/src/analysis.js';
 import { attachmentAccept, documentFormat, supportsAttachment } from '../apps/studio/src/attachmentTypes.js';
+import { sendFailure } from '../apps/studio/src/sendFailure.js';
 
 test('workspace roles restrict configurable grants and keep viewer read-only even with invalid stored grants', () => {
   const roles = workspaceRoles();
@@ -36,6 +37,20 @@ const studio = '/apps/studio';
 const repo = { id: 501, name: 'example/store', branch: 'main', installation: 77 };
 const repoPolicy = 'We support finance reconciliation. Customer-facing quote export is out of scope.';
 const code = 'export function exportOrders() {\n  return ["order_id", "gross_total"];\n}\nconst action = button("Export orders", exportOrders);';
+
+test('Studio distinguishes rejected questions, validation, transport and reply refresh failures', () => {
+  const denied = { status: 422, code: 'OUT_OF_SCOPE' };
+  assert.deepEqual(sendFailure(denied), { label: '请调整提问', message: '该问题超出小鲸的回答范围，请调整提问内容。' });
+  const invalid = { status: 422, message: '每段对话最多上传 5 个附件。' };
+  assert.equal(sendFailure(invalid).message, invalid.message);
+  assert.equal(sendFailure({ status: 401 }).label, '请重新登录');
+  const offline = { code: 'NETWORK_ERROR' };
+  assert.deepEqual(sendFailure(offline), { label: '等待重试', message: '消息发送失败，请检查网络后重试。' });
+  for (const error of [{ status: 503 }, new SyntaxError('Bad Gateway')]) {
+    assert.equal(sendFailure(error).message, '小鲸暂时无法响应，请稍后重试。');
+  }
+  assert.deepEqual(sendFailure(offline, true), { label: '等待刷新', message: '消息已发送，但未能加载回复。请刷新页面查看。' });
+});
 
 test('Studio filters attachments by extension and rejects conflicting file types before upload', () => {
   for (const [name, type, format] of [
@@ -390,7 +405,7 @@ test('GitHub project, conversation clarification, planning gate, code evidence, 
       assert.match(controls, /resize: none/);
       assert.match(controls, /::-webkit-scrollbar-thumb/);
     }
-    for (const path of ['/attachmentTypes.js', '/whaleStage.js', '/whaleStage.css', '/transcriptTools.js']) {
+    for (const path of ['/attachmentTypes.js', '/whaleStage.js', '/whaleStage.css', '/sendFailure.js', '/transcriptTools.js']) {
       assert.equal((await fetch(address + studio + path)).status, 200, path);
       assert.equal((await fetch(address + workspace + path)).status, 404, path);
     }

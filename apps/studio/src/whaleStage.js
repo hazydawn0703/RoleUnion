@@ -54,7 +54,7 @@ export function createWhaleStage(projectName, controls, removeFile) {
     scene.hidden = state.active && !gallery;
     const parent = state.active || gallery ? identity : speech.parentElement;
     if (title.parentNode !== parent) parent.prepend(title);
-    const [symbol, label] = state.failed ? ['circle-alert', '等待重试']
+    const [symbol, label] = state.failure ? ['circle-alert', state.failure.label]
       : timer ? ['scan-eye', doc ? '正在读文档' : '正在看图'] : state.sending ? ['ellipsis', '正在思考']
       : gallery ? (doc ? ['file-text', '文档预览'] : ['images', '截图预览'])
       : state.activity ? [null, state.activity]
@@ -106,11 +106,11 @@ export function createWhaleStage(projectName, controls, removeFile) {
       if (next.files.length && !state.files?.length) selected = next.files[0];
     }
     state = next;
-    if (begin || next.failed || next.submitted || !slides.length) stopTour();
+    if (begin || next.failure || next.submitted || !slides.length) stopTour();
     if (begin) {
       selected = next.files[0];
       if (selected) advance();
-    } else if ((finished && !timer && !next.failed) || next.submitted) selected = undefined;
+    } else if ((finished && !timer && !next.failure) || next.submitted) selected = undefined;
     paint();
   }
 
