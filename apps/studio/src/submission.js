@@ -1,6 +1,7 @@
 import { supportedFormats, attachmentHelp, readFile, attachmentNote } from './attachmentView.js';
 import { attachmentAccept, documentFormat, supportsAttachment } from './attachmentTypes.js';
 import { createWhaleStage } from './whaleStage.js';
+import { sendFailure } from './sendFailure.js';
 import { createTranscriptTools } from './transcriptTools.js';
 import { api as request, badge, block, button, clearNotice, currentPath, date, el, heading, icon, iconLabel, identity, muted, render, row, show, submit, textarea } from './ui.js';
 
@@ -109,7 +110,7 @@ async function openSubmission() {
     const active = messages.length > 0 || Boolean(attempt) || info.followups.length > 0;
     const position = transcript.scrollTop;
     tools.reset(messages.length > 0);
-    stage.update({ active, messageCount: messages.length, files, sentFiles, sending, failed: Boolean(attempt && !sending),
+    stage.update({ active, messageCount: messages.length, files, sentFiles, sending, failure: attempt?.failure,
       submitted: conversation?.submitted, ready: conversation?.proposed.length,
       activity: !messages.length && info.followups.length ? '小鲸回访' : '' });
     let history;
@@ -126,7 +127,7 @@ async function openSubmission() {
           el('strong', { className: 'message-author' }, message.role === 'user' ? '你' : '小鲸'),
           el('div', {}, message.text && el('p', {}, message.text), attachmentNote(message)))),
         attempt && el('li', { className: 'reply-status', role: 'status' },
-          sending ? '正在梳理你的反馈…' : '发送未完成，请重试。'));
+          sending ? '正在梳理你的反馈…' : attempt.failure.message));
     }
     if (conversation?.submitted) {
       footer = el('section', { className: 'panel submitted' }, el('h2', {}, iconLabel('circle-check', '反馈已提交')),
@@ -207,6 +208,7 @@ async function openSubmission() {
         const text = data.get('message').trim();
         if (sending || (!text && !files.length)) return;
         if (attempt?.text !== text || attempt?.files !== files) attempt = { text, files, key: crypto.randomUUID() };
+        attempt.failure = null;
         clearNotice();
         sending = true;
         tools.follow();
@@ -226,13 +228,14 @@ async function openSubmission() {
             else images.push(url);
           });
           await api(path + '/conversations/' + id + '/message', { message: text, images, documents }, attempt.key);
-          conversation = await api(path + '/conversations/' + id);
+          attempt.sent = true;
           sentFiles = [...sentFiles, ...files];
           files = [];
+          conversation = await api(path + '/conversations/' + id);
           attempt = null;
         } catch (error) {
-          draft = text;
-          throw error;
+          if (!attempt.sent) draft = text;
+          attempt.failure = sendFailure(error, attempt.sent);
         } finally {
           sending = false;
           view();

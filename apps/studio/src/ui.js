@@ -81,13 +81,19 @@ export async function api(path, body, explicitKey) {
   const id = explicitKey || path + '\n' + content;
   const key = explicitKey || pendingKeys.get(id) || crypto.randomUUID();
   if (content !== undefined && !explicitKey) pendingKeys.set(id, key);
-  const response = await fetch(apiBase + path, content === undefined ? {} : {
-    method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: content,
-  });
-  const result = response.status === 204 ? null : await response.json();
+  let response, result;
+  try {
+    response = await fetch(apiBase + path, content === undefined ? {} : {
+      method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': key }, body: content,
+    });
+    result = response.status === 204 ? null : await response.json();
+  } catch (error) {
+    if (error instanceof TypeError) throw Object.assign(new Error('网络连接失败，请检查网络后重试。', { cause: error }), { code: 'NETWORK_ERROR' });
+    throw error;
+  }
   if (!response.ok) {
     if (response.status < 500 && response.status !== 409) pendingKeys.delete(id);
-    throw Object.assign(new Error(result.error), { status: response.status });
+    throw Object.assign(new Error(result.error), { status: response.status, code: result.code });
   }
   pendingKeys.delete(id);
   return result;
